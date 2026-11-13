@@ -17,6 +17,7 @@
 #include <sys/param.h>
 
 #include <assert.h>
+#include <atomic>
 #include <errno.h>
 #include <getopt.h>
 #include <stdio.h>
@@ -57,7 +58,7 @@ typedef struct opts_fscp {
 	int			nfrag;	/* pending frag number when copying a block */
 	const char		*src_cluster;
 	const char		*dst_cluster;
-	bool crc_check;
+	bool verify;
 } opts_fscp_t;
 
 enum {
@@ -80,6 +81,7 @@ TAILQ_HEAD(task_qhead, iotask);
 							    fragment number */
 #define NWORKER_MIN	2	/* min worker number*/
 #define NWORKER_MAX	36	/* max worker number */
+#define VERIFY_MISMATCH_LIMIT	100	/* stop reporting after this many */
 typedef struct fscp_info {
 	uint64_t		i_disksize;
 	uint64_t		i_chunksize;
@@ -97,19 +99,22 @@ typedef struct fscp_info {
 	struct task_qhead	i_task_queue;
 
 	int			i_nfrag;		/* pending fragment number */
-	int64_t			i_nblkcopy;
-	int64_t			i_nckcopy;
+	std::atomic<int64_t>	i_nblkcopy{0};
+	std::atomic<int64_t>	i_nckcopy{0};
+	std::atomic<int64_t>	i_nmismatch{0};	/* blocks failed verify (-c) */
+	std::atomic<int>	i_ioerr{0};	/* first worker I/O error (<0) */
 
 	int			i_nworker;
 	pthread_t		i_workers[NWORKER_MAX];
-	bool i_crc_check;
+	bool i_verify;
 } fscp_info_t;
 
 static struct option long_opts_fscp[] = {
 	{ "help",		optional_argument,	NULL,	'h' },
 	{ "nworker",		optional_argument,	NULL,	'w' },
 	{ "nfrag",		optional_argument,	NULL,	'n' },
-	{ "crc_check",		no_argument,		NULL,	'c' },
+	{ "verify",		no_argument,		NULL,	'c' },
+	{ "crc_check",		no_argument,		NULL,	'c' }, /* deprecated alias */
 	{ "src_cluster",	optional_argument,	NULL,	'S' },
 	{ "dst_cluster",	optional_argument,	NULL,	'D' },
 	{ 0 },
@@ -118,17 +123,17 @@ static struct option long_opts_fscp[] = {
 void
 usage_fscp()
 {
-	printf("pfs fscp [-w ioworkernum] [-n nfragment] [-c ] [-S|--src_cluster=src_cluster] [-D|--dst_cluster=dst_cluster]"
+	printf("pfs fscp [-w ioworkernum] [-n nfragment] [-c|--verify] [-S|--src_cluster=src_cluster] [-D|--dst_cluster=dst_cluster]"
 	" src_pbdname dst_pbdname\n"
 	"  -h, --help:             show this help message\n"
 	"  -w, --nworker:          I/O worker number @ [%d, %d]\n"
 	"  -n, --nfrag:            pending fragments number when copying a block @ [%d, %d]\n"
 	"  -S, --src_cluster:      source cluster name\n"
 	"  -D, --dst_cluster:      destination cluster name\n"
-	"  -c, --crc_check:        it will compare src pbd block and dest pbd "
-				"block crc num. if crc check failed, we must check "
-				"the error! crc check enhanced fscp reliability,"
-				"but it will increase fscp time cost.\n\n"
+	"  -c, --verify:           after copying each chunk, read it back and "
+				"compare source and destination byte for byte; "
+				"fscp fails if any block differs. Slower. "
+				"(--crc_check is accepted as an alias.)\n\n"
 	"copy the whole file system from src to dst, one I/O worker transfers one chunk.\n",
 	 NWORKER_MIN, NWORKER_MAX, NFRAG_MIN, NFRAG_MAX);
 }
@@ -143,7 +148,7 @@ getopt_fscp(int argc, char *argv[], cmd_opts_t *co)
 	co_fscp->nfrag = NFRAG_MIN;
 	co_fscp->src_cluster = CL_DEFAULT;
 	co_fscp->dst_cluster = CL_DEFAULT;
-	co_fscp->crc_check = false;
+	co_fscp->verify = false;
 	optind = 1;
 	while ((opt = getopt_long(argc, argv, "hw:n:cS:D:", long_opts_fscp, NULL)) != -1) {
 		switch (opt) {
@@ -172,7 +177,7 @@ getopt_fscp(int argc, char *argv[], cmd_opts_t *co)
 			break;
 
 		case 'c':
-			co_fscp->crc_check = true;
+			co_fscp->verify = true;
 			break;
 
 		case 'h':
@@ -299,9 +304,9 @@ block_copy(fscp_info_t *cpinfo, pfs_blkno_t blkno, void *iobuf, size_t buflen, i
 		fragbda += (int64_t)nfrag * PFS_FRAG_SIZE;
 	}
 
-	__sync_add_and_fetch(&cpinfo->i_nblkcopy, 1);
+	cpinfo->i_nblkcopy.fetch_add(1);
 	printf("%lu blocks have been copied, %ld chunks are done\r",
-	    cpinfo->i_nblkcopy, cpinfo->i_nckcopy);
+	    cpinfo->i_nblkcopy.load(), cpinfo->i_nckcopy.load());
 	fflush(stdout);
 	return 0;
 }
@@ -342,29 +347,38 @@ chunk_copy(fscp_info_t *cpinfo, int ckid, oidvect_t *pov)
 	}
 	pfs_mem_free(iobuf, M_IO_TMPBUF);
 
-	__sync_add_and_fetch(&cpinfo->i_nckcopy, 1);
+	cpinfo->i_nckcopy.fetch_add(1);
 	printf("%lu blocks have been copied, %ld chunks are done\r",
-	    cpinfo->i_nblkcopy, cpinfo->i_nckcopy);
+	    cpinfo->i_nblkcopy.load(), cpinfo->i_nckcopy.load());
 	fflush(stdout);
 
 	/*
 	 * If copying a large PBD, we can track progress by log file.
 	 */
 	pfs_itrace("%lu blocks have been copied, %ld chunks are done\n",
-	    cpinfo->i_nblkcopy, cpinfo->i_nckcopy);
+	    cpinfo->i_nblkcopy.load(), cpinfo->i_nckcopy.load());
 	return 0;
 }
 
 static int
-chunk_crc_check(fscp_info_t *cpinfo, int ckid, oidvect_t *pov)
+chunk_verify(fscp_info_t *cpinfo, int ckid, oidvect_t *pov)
 {
 	int64_t oid;
 	pfs_blkno_t blkno;
 	void *src_iobuf;
 	void *dst_iobuf;
 	int32_t holeoff;
-	int32_t i, j, err, nfrag, fragperblk, crc_len;
+	int32_t i, j, err, nfrag, fragperblk, nmismatch;
 	pfs_bda_t fragbda;
+
+	/*
+	 * The mismatch count has already hit the limit: there is nothing
+	 * useful left to report, so skip the read-back entirely rather
+	 * than emitting one more "chunk N verify: 1 block(s) mismatch"
+	 * line per remaining chunk.
+	 */
+	if (cpinfo->i_nmismatch.load() >= VERIFY_MISMATCH_LIMIT)
+		return 0;
 
 	/* sector-aligned for O_DIRECT, see chunk_copy() */
 	err = pfs_mem_memalign(&src_iobuf, PBD_SECTOR_SIZE, PFS_BLOCK_SIZE, M_IO_TMPBUF);
@@ -373,6 +387,7 @@ chunk_crc_check(fscp_info_t *cpinfo, int ckid, oidvect_t *pov)
 	PFS_ASSERT(err == 0);
 
 	err = 0;
+	nmismatch = 0;
 	fragperblk = PFS_BLOCK_SIZE / PFS_FRAG_SIZE;
 	for (i = oidvect_begin(pov); i < oidvect_end(pov); i++) {
 		oid = oidvect_get(pov, i);
@@ -398,25 +413,71 @@ chunk_crc_check(fscp_info_t *cpinfo, int ckid, oidvect_t *pov)
 		}
 
 		if (holeoff > 0) {
-			crc_len = (uint32_t)holeoff > PFS_BLOCK_SIZE ?
+			int cmp_len = (uint32_t)holeoff > PFS_BLOCK_SIZE ?
 			    PFS_BLOCK_SIZE : holeoff;
 
-			uint32_t src_crc = crc32c((uint32_t)~1, src_iobuf,
-			    crc_len);
-			uint32_t dst_crc = crc32c((uint32_t)~1, dst_iobuf,
-			    crc_len);
+			/*
+			 * Compare the source and destination blocks byte for
+			 * byte and report the offset of the first differing
+			 * byte on a mismatch. Count the mismatch and keep
+			 * going so one bad block doesn't hide the others.
+			 */
+			if (memcmp(src_iobuf, dst_iobuf, cmp_len) != 0) {
+				int off = 0;
 
-			if (src_crc != dst_crc) {
-				pfs_etrace("crc check failed! src_crc=%u, dst_crc=%u,\
-				    oid=%ld, blkno=%ld, holeoff=%d",
-				    src_crc, dst_crc,oid, blkno, holeoff);
-				exit(-1);
+				while (off < cmp_len &&
+				    ((char *)src_iobuf)[off] ==
+				    ((char *)dst_iobuf)[off])
+					off++;
+
+				pfs_etrace("block mismatch! ckid=%d, oid=%ld, "
+				    "blkno=%ld, holeoff=%d, first_diff=%d\n",
+				    ckid, oid, blkno, holeoff, off);
+
+				/*
+				 * Report the mismatch on the terminal as well.
+				 * pfs_trace_redirect() has moved stderr into the
+				 * destination log file by the time the workers
+				 * run, so the log line alone leaves the user in
+				 * the dark about a bad copy. The
+				 * VERIFY_MISMATCH_LIMIT cap keeps the terminal
+				 * from flooding, and the leading newline ends
+				 * the chunk_copy progress line, which is
+				 * printed with a carriage return and would
+				 * otherwise overwrite this message.
+				 */
+				printf("\nblock mismatch! ckid=%d, oid=%ld, "
+				    "blkno=%ld, holeoff=%d, first_diff=%d\n",
+				    ckid, oid, blkno, holeoff, off);
+				fflush(stdout);
+
+				nmismatch++;
+				cpinfo->i_nmismatch.fetch_add(1);
+
+				/*
+				 * Stop reporting after the limit: a systematically
+				 * corrupt source or destination would otherwise
+				 * spam the log with one line per bad block. The
+				 * accumulated count still tells the user how many
+				 * blocks were affected, and the final message in
+				 * fscp() distinguishes this case.
+				 */
+				if (cpinfo->i_nmismatch.load() >= VERIFY_MISMATCH_LIMIT) {
+					err = 0;
+					goto out;
+				}
 			}
-			printf("crc check pass! crc=%u, ckid=%d, oid=%ld, blkno=%ld,\
-			    holeoff=%d\r", src_crc, ckid, oid, blkno, holeoff);
-			fflush(stdout);
 		}
 	}
+
+	if (nmismatch > 0) {
+		pfs_itrace("chunk %d verify: %d block(s) mismatch\n",
+		    ckid, nmismatch);
+		printf("chunk %d verify: %d block(s) mismatch\n",
+		    ckid, nmismatch);
+		fflush(stdout);
+	} else
+		pfs_itrace("chunk %d verified\n", ckid);
 
 out:
 	pfs_mem_free(src_iobuf, M_IO_TMPBUF);
@@ -450,6 +511,19 @@ iotask_dequeue(fscp_info_t *cpinfo)
 	return task;
 }
 
+/*
+ * Record the first worker I/O error. A later error must not overwrite it,
+ * so the first one wins: compare_exchange_strong() only stores the new
+ * error if the counter still holds the expected value of 0.
+ */
+static void
+set_first_ioerr(std::atomic<int> *ioerr, int err)
+{
+	int expected = 0;
+
+	ioerr->compare_exchange_strong(expected, err);
+}
+
 static void *
 ioworker_main(void *arg)
 {
@@ -467,19 +541,27 @@ ioworker_main(void *arg)
 		PFS_ASSERT(task->t_type == TASK_NORMAL);
 		PFS_ASSERT(task->t_ckid >= 0);
 		PFS_ASSERT(task->t_ov != NULL);
-		err = chunk_copy(cpinfo, task->t_ckid, task->t_ov);
-		if (err < 0) {
-			pfs_etrace("copy chunk %d failed, err=%d\n",
-			    task->t_ckid, err);
-			exit(EIO);
-		}
 
-		if (cpinfo->i_crc_check) {
-			err = chunk_crc_check(cpinfo, task->t_ckid, task->t_ov);
+		/*
+		 * Once any worker hits an I/O error the device is broken, so
+		 * stop copying. Drain the remaining queued tasks instead, so
+		 * every worker reaches its poison sentinel and the queue is
+		 * left empty for fscpinfo_fini(). A genuinely fatal error is
+		 * reported once; the main thread prints it and cleans up.
+		 */
+		if (cpinfo->i_ioerr.load() == 0) {
+			err = chunk_copy(cpinfo, task->t_ckid, task->t_ov);
 			if (err < 0) {
-				pfs_etrace("chunk crc check %d failed, err=%d\n",
+				pfs_etrace("copy chunk %d failed, err=%d\n",
 				    task->t_ckid, err);
-				exit(EIO);
+				set_first_ioerr(&cpinfo->i_ioerr, err);
+			} else if (cpinfo->i_verify) {
+				err = chunk_verify(cpinfo, task->t_ckid, task->t_ov);
+				if (err < 0) {
+					pfs_etrace("verify chunk %d failed, err=%d\n",
+					    task->t_ckid, err);
+					set_first_ioerr(&cpinfo->i_ioerr, err);
+				}
 			}
 		}
 
@@ -547,8 +629,12 @@ fscpinfo_init(fscp_info_t *cpinfo, const char *src, const char *dst,
 {
 	int i;
 
-	memset(cpinfo, 0, sizeof(*cpinfo));
-
+	/*
+	 * Do not memset() the whole structure: it holds std::atomic
+	 * members, which are not trivially copyable and must not be
+	 * overwritten by a byte-wise clear. Initialize every member
+	 * explicitly instead.
+	 */
 	cpinfo->i_disksize = 0;
 	cpinfo->i_chunksize = 0;
 	cpinfo->i_src_cluster = co_fscp->src_cluster;
@@ -560,8 +646,10 @@ fscpinfo_init(fscp_info_t *cpinfo, const char *src, const char *dst,
 	cpinfo->i_dst_local_fd = -1;
 	cpinfo->i_nblkcopy = 0;
 	cpinfo->i_nckcopy = 0;
+	cpinfo->i_nmismatch = 0;
+	cpinfo->i_ioerr = 0;
 	cpinfo->i_nfrag = co_fscp->nfrag;
-	cpinfo->i_crc_check = co_fscp->crc_check;
+	cpinfo->i_verify = co_fscp->verify;
 
 	mutex_init(&cpinfo->i_task_mtx);
 	cond_init(&cpinfo->i_task_cond, NULL);
@@ -779,9 +867,57 @@ fscp(fscp_info_t *cpinfo)
 	printf("[2] send %d chunk copy tasks, %ld used blks\n", nov, nblk);
 
 	stop_all_workers(cpinfo);
-	PFS_ASSERT(cpinfo->i_nblkcopy == nblk);
+
+	/*
+	 * A worker I/O error also makes the copy unreliable: fail here,
+	 * after all workers have finished and been joined, so the cleanup in
+	 * `out:` closes both devices and releases the paxos lock. Report it
+	 * on the terminal too, since pfs_trace_redirect() has moved stderr
+	 * into the destination log by the time the workers run.
+	 */
+	if (cpinfo->i_ioerr.load() != 0) {
+		int ioerr = cpinfo->i_ioerr.load();
+
+		pfs_etrace("fscp failed: I/O error %d while copying\n",
+		    -ioerr);
+		printf("fscp failed: I/O error %d while copying\n",
+		    -ioerr);
+		err = ioerr;
+		goto out;
+	}
+
+	PFS_ASSERT(cpinfo->i_nblkcopy.load() == nblk);
 	free(ov_array);
 	ov_array = NULL;
+
+	/*
+	 * If -c found any differing block, the copy is not reliable: fail
+	 * here, after all workers have finished and been joined, so the
+	 * cleanup in `out:` closes the devices and releases the paxos lock.
+	 * Do not update the paxos leader record of a bad copy. Report it on
+	 * the terminal too, since stderr is now the destination log.
+	 */
+	if (cpinfo->i_nmismatch.load() > 0) {
+		int64_t nmismatch = cpinfo->i_nmismatch.load();
+
+		if (nmismatch >= VERIFY_MISMATCH_LIMIT) {
+			pfs_etrace("fscp failed: %ld or more block(s) "
+			    "mismatch between source and destination "
+			    "(too many errors, stopped counting)\n",
+			    nmismatch);
+			printf("fscp failed: %ld or more block(s) "
+			    "mismatch between source and destination "
+			    "(too many errors, stopped counting)\n",
+			    nmismatch);
+		} else {
+			pfs_etrace("fscp failed: %ld block(s) mismatch between "
+			    "source and destination\n", nmismatch);
+			printf("fscp failed: %ld block(s) mismatch between "
+			    "source and destination\n", nmismatch);
+		}
+		err = -EIO;
+		goto out;
+	}
 
 	err = paxos_leader_reset(cpinfo->i_dst_iochd, cpinfo->i_dst_pbd);
 	if (err < 0) {
@@ -838,6 +974,8 @@ cmd_fscp(int argc, char *argv[], cmd_opts_t *co)
 		return 0;
 	} else {
 		printf("pfs fscp failed!\n");
+		if (err < 0)
+			errno = -err;
 		return -1;
 	}
 }
