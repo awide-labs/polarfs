@@ -17,7 +17,7 @@ The `pfs` command-line tool formats, grows, copies and inspects PolarFS disks an
 | usedinfo | Queries the metadata objects that are in use in one or more chunks on a disk. | `-t`: specifies the type of metadata object that you want to query.<br>`-b`: specifies the ID of the first chunk that you want to query.<br>`-e`: specifies the ID of the chunk after the last chunk that you want to query. |
 | flushlog | Writes all log entries of the journal file on a disk to the metadata and trims the journal file. | None. |
 | fstrim | Discards the unused blocks of one or more chunks on a disk. | `-b`: specifies the ID of the first chunk.<br>`-e`: specifies the ID of the chunk after the last chunk.<br>`-a`: discards all unused blocks.<br>`-q`: skips the warning. |
-| fscp | Copies the file system on a disk to another disk. | `-w`: specifies the number of I/O workers.<br>`-n`: specifies the number of fragments that are copied at a time.<br>`-c`: compares the checksums of the copied blocks.<br>`-S`, `-D`: specify the source and destination clusters. |
+| fscp | Copies the file system on a disk to another disk. | `-w`: specifies the number of I/O workers.<br>`-n`: specifies the number of fragments that are copied at a time.<br>`-c`, `--verify`: compares the copied blocks on the source and destination disks byte for byte. The copy continues after a mismatch and then fails.<br>`-S`, `-D`: specify the source and destination clusters. |
 | chunk | Backs up one or more chunks of a disk to standard output, or restores them from standard input. | `-m`: specifies the mode: `backup` or `restore`.<br>`-c`: specifies the ID of the first chunk.<br>`-e`: specifies the ID of the chunk after the last chunk.<br>`-f`: enables forced backup or restore. |
 
 ### mkfs
@@ -291,7 +291,7 @@ $ sudo pfs -C disk -H 1 fstrim -b 1 -e 3 -a -q nvme1n1
 - Options:
    - `-w`: (Optional) specifies the number of I/O workers. Default value: 2. Valid values: 2 to 36. Values outside this range are silently changed to the nearest valid value.
    - `-n`: (Optional) specifies the number of 16 KB fragments of a block that are copied at a time. Default value: 8. Valid values: 8 to 256. Values outside this range are silently changed to the nearest valid value.
-   - `-c`: (Optional) after each chunk is copied, compares the checksums of its blocks on the source and destination disks. If they differ, the command fails. This option makes the copy more reliable but slower.
+   - `-c`, `--verify`: (Optional) after each chunk is copied, reads its blocks back from the source and destination disks and compares them byte for byte. If a block differs, the command reports the block and the offset of the first differing byte on the terminal and in the log file `/var/log/pfs-<destination>.log`, and continues the copy. After all chunks are copied, the command reports the number of differing blocks and fails. It stops comparing after 100 differing blocks. This option makes the copy more reliable but slower. `--crc_check` is accepted as a deprecated alias of `--verify`.
    - `-S`: (Optional) specifies the cluster of the source disk. Default value: `disk`.
    - `-D`: (Optional) specifies the cluster of the destination disk. Default value: `disk`.
 - Examples:
