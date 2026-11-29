@@ -40,15 +40,11 @@ PolarFS, install the following software:
 
 - [CMake](https://cmake.org/): version 2.8 or later
 - [GCC or G++](http://www.gnu.org/software/gcc/): version 4.8.5 or later
-- [zlog](https://github.com/HardySimpson/zlog/releases): version 1.2.12 or later
 - [libaio-devel](https://pagure.io/libaio)
 
 We recommend that you use `yum` or `apt-get` to install CMake, GCC or G++, and
-libaio-devel.
-
-To install zlog, download the source code and run `make && sudo make install`.
-zlog is installed in `/usr/local/lib`. If dynamic libraries cannot be located
-when pfsdaemon is running, run `ldconfig` to refresh the loader cache.
+libaio-devel. The [zlog](https://github.com/HardySimpson/zlog) logging library
+is included in `third-party/zlog` and linked into pfsdaemon statically.
 
 We also provide RPM and DEB packages. If you install from a package, skip the
 **Compile** and **Install pfsdaemon** sections below.

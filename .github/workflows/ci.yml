@@ -129,8 +129,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Log in to Container Registry
         uses: docker/login-action@v3
@@ -170,8 +168,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Log in to Container Registry
         uses: docker/login-action@v3
