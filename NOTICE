@@ -53,4 +53,4 @@ desired without restriction.
 zlog
 
 Copyright (c) Hardy Simpson
-Licensed under the BSD License. See third-party/zlog.
+Licensed under the Apache License, Version 2.0. See third-party/zlog/LICENSE.

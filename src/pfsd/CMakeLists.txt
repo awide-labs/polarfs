@@ -58,7 +58,7 @@ target_link_libraries(pfsdaemon
     -Wl,--start-group
     -Wl,--no-as-needed
     pfs
-    ${PROJECT_BINARY_DIR}/third-party/zlog/lib/libzlog.a
+    zlog
     pthread
     -Wl,--end-group
 )
