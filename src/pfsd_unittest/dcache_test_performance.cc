@@ -17,6 +17,7 @@
  * Dentry cache performance test
  */
 #include "pfs_api.h"
+#include "pfs_trace.h"
 #define NAMECACHE_TEST
 #include "pfs_namecache.h"
 
@@ -118,7 +119,10 @@ void mount_fs(void)
 void create_files(int num)
 {
 	char name[128];
+	/* pfs_creat() logs every call at INFO; keep thousands of them out of the log */
+	int64_t saved_plevel = trace_plevel;
 
+	trace_plevel = PFS_TRACE_WARN;
 	for (int i = 0; i < num; ++i) {
 		sprintf(name, "/%s/test_%d", device, i);
 		int ret = pfs_creat(name, 0);
@@ -126,6 +130,7 @@ void create_files(int num)
 		if (ret > 0)
 			pfs_close(ret);
 	}
+	trace_plevel = saved_plevel;
 }
 
 void do_test(int loops, int *file_list, int count);
