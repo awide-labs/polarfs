@@ -23,6 +23,17 @@ Polar](https://github.com/awide-labs/polar). This project is derived from the
 [PolarDB File System](https://github.com/ApsaraDB/PolarDB-FileSystem), an
 open-source file system originally released by Alibaba Cloud.
 
+## Documentation
+
+The [Awide PolarFS documentation](polar-doc/README.md) covers concepts,
+installation, configuration, operation and the application API. Good places
+to start:
+
+- [Overview](polar-doc/overview.md)
+- [Quick Start](polar-doc/quickstart.md)
+- [Usage Examples](polar-doc/usage.md)
+- [`pfs` Tool Reference](polar-doc/tools.md)
+
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
@@ -38,12 +49,15 @@ also be built on other Linux distributions.
 In the following example, Rocky Linux 9 is selected. Before you build Awide
 PolarFS, install the following software:
 
-- [CMake](https://cmake.org/): version 2.8 or later
-- [GCC or G++](http://www.gnu.org/software/gcc/): version 4.8.5 or later
+- [CMake](https://cmake.org/): version 3.16 or later
+- [GCC and G++](http://www.gnu.org/software/gcc/) with C++20 support: version
+  11 or later
 - [libaio-devel](https://pagure.io/libaio)
+- fuse-devel (FUSE 2) and gtest-devel
 
-We recommend that you use `yum` or `apt-get` to install CMake, GCC or G++, and
-libaio-devel. The [zlog](https://github.com/HardySimpson/zlog) logging library
+We recommend that you use `dnf` or `apt-get` to install them; see the
+[Quick Start](polar-doc/quickstart.md) for the exact commands. The
+[zlog](https://github.com/HardySimpson/zlog) logging library
 is included in `third-party/zlog` and linked into pfsdaemon statically.
 
 We also provide RPM and DEB packages. If you install from a package, skip the
@@ -90,19 +104,9 @@ sudo pfs -C disk mkfs nvme1n1
 sudo /usr/local/polarstore/pfsd/bin/start_pfsd.sh -p nvme1n1
 ```
 
-`-p nvme1n1` specifies the device name and is required.
-
-Optional parameters:
-
-```
--f (not daemon mode)
--w #nworkers
--c log_config_file
--b (if bind cpuset)
--e db ins id
--a shm directory
--i #inode_list_size
-```
+`-p nvme1n1` specifies the device name and is required. Other options, such
+as `-w` for the number of worker threads, are described in
+[`pfsdaemon` command-line options](polar-doc/configuration.md#pfsdaemon-command-line-options).
 
 ##### 3. Stop pfsdaemon
 
@@ -146,7 +150,7 @@ sudo ./uninstall.sh
 
 ## FUSE
 
-See [Readme-FUSE.md](Readme-FUSE.md) for mounting Awide PolarFS through FUSE.
+See [FUSE](polar-doc/fuse.md) for mounting Awide PolarFS through FUSE.
 
 ## Contributing
 
