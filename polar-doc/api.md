@@ -146,6 +146,12 @@ survives `pfsd_remount()` but not `pfsd_umount()`: register the buffer again
 after the next mount. The zero-copy calls fail with `ENOTSUP` if the running
 `pfsdaemon` is too old to support them.
 
+Registration avoids the SDK's copy from its shared memory pool. On
+read-only mounts the daemon reads [eligible ranges up to 1 MiB](architecture.md#how-read-only-hosts-follow-the-writer)
+into private memory while checking metadata, then copies validated bytes
+into the registered buffer at any concurrency. Larger reads poll first
+and skip this copy. Unaligned I/O can still require a temporary buffer.
+
 ## Other calls
 
 - `pfsd_set_connect_timeout()` sets how long `pfsd_mount()` waits for the

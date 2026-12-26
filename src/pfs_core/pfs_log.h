@@ -143,7 +143,7 @@ int	pfs_log_preload(pfs_log_t *log);
 
 void pfs_log_set_poll_worker(int worker);
 /* The log thread holds a raw pointer to the request inside the batch.
- * Each caller must keep its batch alive until it receives the reply. */
+ * Each caller must wait for the reply even if its own data I/O fails. */
 std::shared_ptr<pfs_poll_batch> pfs_log_submit_poll(pfs_log_t *log) noexcept;
 int pfs_log_wait_poll(const std::shared_ptr<pfs_poll_batch> &batch);
 

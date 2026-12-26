@@ -523,7 +523,7 @@ pfs_diskdev_submit_io(pfs_dev_t *dev, pfs_ioq_t *ioq, pfs_devio_t *io)
 
 	io->io_error = PFSDEV_IO_DFTERR;
 	pfs_diskdev_enq_io(dkioq, io);
-	pfs_diskdev_try_flush(dkdev, dkioq, false);
+	pfs_diskdev_try_flush(dkdev, dkioq, io->io_flags & IO_SUBMIT);
 	return 0;
 }
 

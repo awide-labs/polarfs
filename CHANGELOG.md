@@ -22,6 +22,14 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   could cause a PANIC with "could not read record from WAL" and "invalid
   magic number 0000" (XCOM-299)
 
+### Performance
+
+- Improved read throughput on read-only mounts, especially with many
+  concurrent readers. Added the `wakeup_concurrency` option (default: 8,
+  adjustable at runtime with `pfsadm config`) to control reader grouping:
+  lower values reduce log thread overhead, higher values spread replies
+  across more workers (XCOM-299)
+
 ## [3.2.1] - 2026-11-23
 
 ### Fixed

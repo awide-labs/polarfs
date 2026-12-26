@@ -69,6 +69,7 @@ typedef enum pfs_devtype {
 enum {
 	IO_WAIT		= 0x0000,
 	IO_NOWAIT	= 0x0001,
+	IO_SUBMIT	= 0x0002,	/* submit without waiting for a full batch */
 	IO_STAT		= 0x0010,
 };
 
