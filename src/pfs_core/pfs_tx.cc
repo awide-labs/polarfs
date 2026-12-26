@@ -645,19 +645,13 @@ pfs_tx_replay(pfs_tx_t *rtx)
 	pfs_meta_redo_fini(rtx);
 }
 
-/*
- * pfs_txlist_replay:
- *
- *	Apply the tx change into memory.
- */
+/* Apply the changes in memory. Only the log thread can recycle the list. */
 void
-pfs_txlist_replay(pfs_mount_t *mnt, struct tx_qhead *replaytxq)
+pfs_txlist_apply(pfs_mount_t *mnt, struct tx_qhead *replaytxq)
 {
-	int err;
 	pfs_tx_t *otx, *rtx;
 	int64_t starttid, stoptid;
 	int ntxs;
-	MNT_STAT_BEGIN();
 	PFS_ASSERT(TAILQ_EMPTY(replaytxq) == false);
 
 	/*
@@ -694,8 +688,15 @@ pfs_txlist_replay(pfs_mount_t *mnt, struct tx_qhead *replaytxq)
 		pfs_meta_unlock(mnt);
 		pfs_tls_set_tx(NULL);
 	}
+}
 
-	err = pfs_log_request(&mnt->mnt_log, LOG_REPLAYDONE, NULL, replaytxq);
+/* After applying the list, return it to the log thread via LOG_REPLAYDONE. */
+void
+pfs_txlist_replay(pfs_mount_t *mnt, struct tx_qhead *replaytxq)
+{
+	MNT_STAT_BEGIN();
+	pfs_txlist_apply(mnt, replaytxq);
+	int err = pfs_log_request(&mnt->mnt_log, LOG_REPLAYDONE, NULL, replaytxq);
 	PFS_ASSERT(err == 0 && TAILQ_EMPTY(replaytxq) == true);
 	MNT_STAT_END(MNT_STAT_JOURNAL_REPLAY);
 }

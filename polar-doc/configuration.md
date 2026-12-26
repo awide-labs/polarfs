@@ -91,7 +91,6 @@ same values. Boolean options take `0` (off) or `1` (on).
 | `poll_interval` | 1 | Seconds between metadata polls on read-only mounts |
 | `readtx_skip_sync` | 1 | Skip sync on read transactions |
 | `inodetree_lru_size` | 65536 | Size of the inode tree LRU |
-| `metadata_check_concurrency` | 16 | Maximum concurrent reads of the journal header on read-only mounts, see [Architecture](architecture.md#how-read-only-hosts-follow-the-writer) |
 | **Block device** | | |
 | `devstat_enable` | 0 | Count block device operations for `pfsadm iostat` |
 | `diskdev_trim_enable` | 1 | Discard (TRIM) freed space on the device with `ioctl(BLKDISCARD)` |
@@ -111,7 +110,7 @@ same values. Boolean options take `0` (off) or `1` (on).
 | `trimgroup_ntx_threshold_hard` | 39999 | Trim the journal after this many transactions (hard limit) |
 | `log_trim_interval` | 10 | Seconds between journal trim checks |
 | `trimgroup_nsects_swapinmax` | 2562 | Maximum sectors read in per trim |
-| `log_skip_journal_probe` | 1 | Skip probing the journal on mount |
+| `log_skip_journal_probe` | 1 | Read the header directly when polling. Set to 0 to probe the journal first and skip the header read if no entries were appended. |
 | **RW lease** | | |
 | `log_paxos_lease` | 1 | Seconds between lease renewals by the RW host; must be well below `paxos_lease_duration` |
 | `paxos_lease_duration` | 30 | Seconds after its last lease write at which an RW host that failed to renew stops itself. Must be the same on every host, see [deployment requirements](rw-lease.md#deployment-requirements) |
