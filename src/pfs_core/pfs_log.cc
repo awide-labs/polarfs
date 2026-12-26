@@ -56,11 +56,10 @@
  * data are rolled back, new log entries are replayed onto meta data
  * for syncing and the modification operation is tried again.
  *
- * For each read operation, a PFS instance polls and replays new log
- * entries first, to ensure that meta data is synced among PFS
- * instances. After that, actual file IO is carried out.
+ * On a read-only mount the log thread applies changes before replying
+ * to any poll. Readers wait for the reply before resolving file data.
  *
- * It is a little complicate when replaying new log entries, since
+ * On a writable mount replay is delegated to a caller, since
  * there are multiple file IO threads each requesting a tx for log IO.
  * To coordinate these file IO threads, the log thread will create a
  * replay tx and put it at the head of work queue. The replay tx is to
@@ -961,11 +960,6 @@ pfs_log_load(pfs_log_t *log, pfs_leader_record_t *latest, log_req_t *req)
 			pfs_etrace("Read paxos leader failed in TXT_LOG_LOAD, err=%d\n", rv);
 			return rv;
 		}
-
-		if (log->log_header_checker != nullptr) {
-			log->log_header_checker->update_last_head_lsn(
-				latest->head_lsn);
-		}
 	}
 
 	PFS_ASSERT(lr->tail_txid <= latest->tail_txid);
@@ -1108,10 +1102,6 @@ pfs_log_poll(pfs_log_t *log, const pfs_leader_record_t *latest, log_req_t *req)
 	lr->head_offset = latest->head_offset;
 	lr->head_lsn = latest->head_lsn;
 
-	if (log->log_header_checker != nullptr) {
-		log->log_header_checker->update_last_head_lsn(latest->head_lsn);
-	}
-
 	return rlen;
 }
 
@@ -1199,6 +1189,29 @@ pfs_log_handle_load(pfs_log_t *log, struct req_qhead *work_req)
 	return LOG_IO_CONT;
 }
 
+/* Only the log thread updates the trim groups, after applying the list. */
+static void
+pfs_log_finish_replay(pfs_log_t *log, struct tx_qhead *replay)
+{
+	pfs_log_replaytx_put(log, replay, true);
+	PFS_ASSERT(log->log_workgrp->g_rtxid == (pfs_txid_t)log->log_leader.head_txid &&
+	    log->log_workgrp->g_roffset == log->log_leader.head_offset);
+}
+
+/*
+ * Apply changes before replying to any poll. A writer may hold
+ * the metadata lock while waiting for this thread to process LOG_WRITE,
+ * so only replicas can replay here.
+ */
+static void
+pfs_log_replay_on_replica(pfs_log_t *log, struct tx_qhead *replay)
+{
+	MNT_STAT_BEGIN();
+	pfs_txlist_apply(log->log_mount, replay);
+	pfs_log_finish_replay(log, replay);
+	MNT_STAT_END(MNT_STAT_JOURNAL_REPLAY);
+}
+
 static int
 pfs_log_handle_poll(pfs_log_t *log, struct req_qhead *work_req)
 {
@@ -1240,11 +1253,12 @@ pfs_log_handle_poll(pfs_log_t *log, struct req_qhead *work_req)
 		return LOG_IO_STOP;
 	}
 
+	if (rv > 0 && !pfs_writable(log->log_mount)) {
+		pfs_log_replay_on_replica(log, req->r_otxq);
+		rv = 0;
+	}
+
 	if (rv == 0) {
-		/*
-		 * No new log entries are polled, notify all the polling
-		 * tx and fall through to continue.
-		 */
 		PFS_ASSERT(TAILQ_EMPTY(req->r_otxq) == true);
 		pfs_log_reply_queue(log, &work_req[LOG_POLL], 0);
 		return LOG_IO_CONT;
@@ -1560,7 +1574,7 @@ pfs_log_handle_replaydone(pfs_log_t *log, struct req_qhead *work_req)
 	PFS_ASSERT(TAILQ_EMPTY(&work_req[LOG_REPLAYDONE]) == true);
 
 
-	/* Count number of txop trimmed by others during LOG_LOAD. */
+	pfs_log_finish_replay(log, req->r_otxq);
 	if (log->log_state == LOGST_NOTLOADED) {
 		/*
 		 * NOTE:
@@ -1569,13 +1583,9 @@ pfs_log_handle_replaydone(pfs_log_t *log, struct req_qhead *work_req)
 		 * (tail_txid_after_preload, tail_txid_after_load] after all
 		 * replay txs are done.
 		 */
-		pfs_log_replaytx_put(log, req->r_otxq, true);
 		pfs_log_del_trimentry(log, log->log_leader.tail_txid);
 		log->log_state = LOGST_SERVING;
-	} else
-		pfs_log_replaytx_put(log, req->r_otxq, true);
-	PFS_ASSERT(log->log_workgrp->g_rtxid == (pfs_txid_t)log->log_leader.head_txid &&
-	    log->log_workgrp->g_roffset == log->log_leader.head_offset);
+	}
 
 	log->log_flags &= ~LOGF_REPLAY_WAIT;
 	pfs_log_reply_queue(log, &work_req[LOG_REPLAY_WAIT], 0);
@@ -1749,6 +1759,8 @@ pfs_log_thread_entry(void *arg)
 		    TAILQ_EMPTY(&log->log_reqhead))
 		       err = pthread_cond_timedwait(&log->log_cond,
 			   &log->log_mtx, &ts);
+		/* Close the request set before sampling the journal. Later
+		 * arrivals stay on log_reqhead for the next poll. */
 		TAILQ_CONCAT(&work_req[0], &log->log_reqhead, r_next);
 		mutex_unlock(&log->log_mtx);
 

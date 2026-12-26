@@ -8,6 +8,20 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- The metadata_check_concurrency option has been removed and is now
+  ignored. Delete it from existing configuration files (XCOM-299)
+
+### Fixed
+
+- A read on a read-only mount could miss a change that the read-write host
+  had completed before the read started, and return zeros for the first
+  data written to a 4 MB block. It happened when another read was fetching
+  or applying journal entries at the same moment. On a PolarDB replica this
+  could cause a PANIC with "could not read record from WAL" and "invalid
+  magic number 0000" (XCOM-299)
+
 ## [3.2.1] - 2026-11-23
 
 ### Fixed
