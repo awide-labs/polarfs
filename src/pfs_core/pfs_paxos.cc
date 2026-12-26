@@ -281,6 +281,10 @@ write_leader(pfs_mount_t *mnt, struct pfs_leader_record *lr)
 	return rv;
 }
 
+#ifdef PFS_TEST
+std::atomic<uint64_t> pfs_test_leader_reads{0};
+#endif
+
 int
 read_leader(pfs_mount_t *mnt, struct pfs_leader_record *lr, uint32_t *checksum)
 {
@@ -295,6 +299,9 @@ read_leader(pfs_mount_t *mnt, struct pfs_leader_record *lr, uint32_t *checksum)
 	memset(lr_end, 0, sector_size);
 
 	/* 0 = leader record is first sector */
+#ifdef PFS_TEST
+	++pfs_test_leader_reads;
+#endif
 	rv = pfs_read_paxos_sectors(mnt, 0, 1, lr_end);
 	/* N.B. checksum is computed while the data is in ondisk format. */
 	if (checksum)

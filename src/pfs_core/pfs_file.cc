@@ -1156,6 +1156,10 @@ pfs_file_try_read(pfs_inode_t *in, uint64_t btime, void *buf, size_t len,
 		return 0;
 
 	auto poll = pfs_mount_sync_begin(mnt);
+#ifdef PFS_TEST
+	if (poll.batch && pfs_log_test_poll_submitted_hook)
+		pfs_log_test_poll_submitted_hook();
+#endif
 	/* Finish the poll even if the data I/O failed. */
 	int err = pfsdev_wait_io(mnt->mnt_ioch_desc);
 	int rv = pfs_mount_sync_finish(mnt, poll);

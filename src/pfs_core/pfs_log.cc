@@ -142,6 +142,12 @@ pfs_check_wakeup_concurrency(void *data)
 static int64_t wakeup_concurrency = 8;
 PFS_OPTION_REG(wakeup_concurrency, pfs_check_wakeup_concurrency);
 
+#ifdef PFS_TEST
+std::atomic<uint64_t> pfs_test_poll_replies{0};
+void (*pfs_log_test_header_read_hook)(void);
+void (*pfs_log_test_poll_submitted_hook)(void);
+#endif
+
 void
 pfs_log_set_poll_worker(int worker)
 {
@@ -1135,6 +1141,10 @@ pfs_log_poll(pfs_log_t *log, const pfs_leader_record_t *latest, log_req_t *req)
 		rv = rlen = pfs_log_read(log, log->log_workbuf, rlen, lr->head_offset);
 		if (rv < 0)
 			return rv;
+#ifdef PFS_TEST
+		if (pfs_log_test_header_read_hook)
+			pfs_log_test_header_read_hook();
+#endif
 		le = (pfs_logentry_phy_t *)log->log_workbuf;
 		if ((int64_t)(le->le_txid - lr->head_txid) <= 0)
 			return 0;	/* no new log entries appended */
@@ -1144,6 +1154,10 @@ pfs_log_poll(pfs_log_t *log, const pfs_leader_record_t *latest, log_req_t *req)
 		rv = pfs_leader_read(mnt, &cur_lr);
 		if (rv < 0)
 			return rv;
+#ifdef PFS_TEST
+		if (pfs_log_test_header_read_hook)
+			pfs_log_test_header_read_hook();
+#endif
 		latest = &cur_lr;
 
 		/*
@@ -1314,6 +1328,10 @@ static void
 pfs_log_replay_on_replica(pfs_log_t *log, struct tx_qhead *replay)
 {
 	MNT_STAT_BEGIN();
+#ifdef PFS_TEST
+	if (pfs_mount_test_replay_hook)
+		pfs_mount_test_replay_hook();
+#endif
 	pfs_txlist_apply(log->log_mount, replay);
 	pfs_log_finish_replay(log, replay);
 	MNT_STAT_END(MNT_STAT_JOURNAL_REPLAY);
@@ -2157,6 +2175,10 @@ pfs_log_reply(pfs_log_t *log, log_req_t *req, int rv)
 	mutex_lock(&req->r_mtx);
 	req->r_error = rv;
 	req->r_done = true;
+#ifdef PFS_TEST
+	if (req->r_type == LOG_POLL)
+		++pfs_test_poll_replies;
+#endif
 	cond_signal(&req->r_cond);
 	mutex_unlock(&req->r_mtx);
 }

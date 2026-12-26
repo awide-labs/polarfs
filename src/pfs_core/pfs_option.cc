@@ -98,7 +98,7 @@ is_effect_after_restart_option(const char *option_name)
 	return false;
 }
 
-static int
+int
 pfs_option_set(const char *name, int64_t val, admin_buf_t *ab)
 {
 	DATA_SET_DECL(pfs_option, _pfsopt);
@@ -107,6 +107,8 @@ pfs_option_set(const char *name, int64_t val, admin_buf_t *ab)
 	bool flag = false;
 
 	if (is_effect_after_restart_option(name)) {
+		if (!ab)
+			ERR_RETVAL(EINVAL);
 		pfs_itrace("change %s should restart to take effect\n", name);
 		n = pfs_adminbuf_printf(ab, "%s should restart to take effect!", name);
 		return n < 0 ? n : 0;
@@ -136,6 +138,8 @@ pfs_option_set(const char *name, int64_t val, admin_buf_t *ab)
 		ERR_RETVAL(EINVAL);
 	}
 
+	if (!ab)
+		return 0;
 	n = pfs_adminbuf_printf(ab, "succeeded\n");
 	return n < 0 ? n : 0;
 }
