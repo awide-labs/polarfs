@@ -77,6 +77,19 @@ Changes made with `pfsadm` are not written to the file, so they are lost
 when the daemon restarts. To make a change permanent, edit the file and
 reload it.
 
+To try sixteen [replica poll groups](architecture.md#how-read-only-hosts-follow-the-writer)
+while keeping the daemon's IPC queue count unchanged, run
+
+```bash
+sudo pfsadm config -s nvme1n1 wakeup_concurrency 16
+```
+
+New reads and metadata calls use the new grouping immediately. Readers
+already in a group finish there. Set `8` to restore the default. Smaller values
+let more readers share a reply. Larger values spread wakeups across more
+workers and can increase log thread work. The option does not limit
+concurrent reads or change the journal checks.
+
 ## Available options
 
 Defaults are the built-in values; the installed `/etc/polarfs.conf` sets the
@@ -89,6 +102,7 @@ same values. Boolean options take `0` (off) or `1` (on).
 | `discard_period` | 100 | Maximum seconds the discard thread spends per run |
 | `discard_ninp` | 500 | Maximum number of blocks discarded per run |
 | `poll_interval` | 1 | Seconds between metadata polls on read-only mounts |
+| `wakeup_concurrency` | 8 | Wakeup groups per mount for replica reads and metadata calls (1–256). Independent of the IPC queue count (`-q`) |
 | `readtx_skip_sync` | 1 | Skip sync on read transactions |
 | `inodetree_lru_size` | 65536 | Size of the inode tree LRU |
 | **Block device** | | |

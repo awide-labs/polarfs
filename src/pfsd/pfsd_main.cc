@@ -24,6 +24,7 @@
 #include "pfsd_option.h"
 
 #include "pfs_trace.h"
+#include "pfs_log.h"
 #include "pfsd_zlog.h"
 
 #include "ipc/server.h"
@@ -60,6 +61,7 @@ static void
 queue_worker(ipc::Queue *q, std::vector<ipc::Queue *> other_queues,
 	     ipc::Server *server, int worker_id)
 {
+	pfs_log_set_poll_worker(worker_id);
 	int idx = 0;
 	while (!g_stop) {
 		ipc::RequestPtr rp;

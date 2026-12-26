@@ -18,6 +18,7 @@
 
 #include <sys/queue.h>
 #include <pthread.h>
+#include <memory>
 
 #include "pfs_paxos.h"
 #include "pfs_tx.h"
@@ -48,6 +49,8 @@ enum {
 	LOG_NMAX,
 };
 
+struct pfs_poll_group;
+struct pfs_poll_batch;
 struct log_req;
 TAILQ_HEAD(req_qhead, log_req);
 typedef	struct log_req {
@@ -61,6 +64,7 @@ typedef	struct log_req {
 	struct tx_qhead	*r_otxq;
 	int		r_hostid;
 	int		r_next_hostid;
+	pfs_poll_group	*r_poll_group; /* non-null until detached for polling */
 } log_req_t;
 
 /*
@@ -95,6 +99,7 @@ typedef struct pfs_log {
 	pthread_mutex_t	log_mtx;
 	pthread_cond_t	log_cond;
 	struct req_qhead log_reqhead;
+	pfs_poll_group	*log_poll_groups;
 
 	pfs_file_t	*log_file;
 	pfs_leader_record_t	log_leader;
@@ -135,6 +140,12 @@ void	pfs_log_resume(pfs_log_t *log);
 int	pfs_log_commit(pfs_log_t *log, pfs_txid_t txid, pfs_lsn_t lsn);
 void 	pfs_log_enqueue(pfs_log_t *log, pfs_tx_t *tx);
 int	pfs_log_preload(pfs_log_t *log);
+
+void pfs_log_set_poll_worker(int worker);
+/* The log thread holds a raw pointer to the request inside the batch.
+ * Each caller must keep its batch alive until it receives the reply. */
+std::shared_ptr<pfs_poll_batch> pfs_log_submit_poll(pfs_log_t *log) noexcept;
+int pfs_log_wait_poll(const std::shared_ptr<pfs_poll_batch> &batch);
 
 #define pfs_log_request(log, type, tx, rplhead) pfs_log_request_impl(log, \
 	type, tx, rplhead, -1, -1)

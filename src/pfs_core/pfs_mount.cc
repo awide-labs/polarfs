@@ -300,12 +300,12 @@ pfs_mount_needsync(pfs_mount_t *mnt)
 	return !pfs_writable(mnt) || !skip;
 }
 
-int
-pfs_mount_sync(pfs_mount_t *mnt)
+/* Writable mounts handle replay in the polling thread. */
+static int
+pfs_mount_sync_private(pfs_mount_t *mnt)
 {
 	int rv;
 	struct tx_qhead rplhead;
-	MNT_STAT_BEGIN();
 	TAILQ_INIT(&rplhead);
 	rv = pfs_log_request(&mnt->mnt_log, LOG_POLL, NULL, &rplhead);
 	if (rv > 0) {
@@ -317,6 +317,15 @@ pfs_mount_sync(pfs_mount_t *mnt)
 		}
 	}
 	PFS_ASSERT(TAILQ_EMPTY(&rplhead) == true);
+	return rv;
+}
+
+int
+pfs_mount_sync(pfs_mount_t *mnt)
+{
+	MNT_STAT_BEGIN();
+	auto poll = pfs_log_submit_poll(&mnt->mnt_log);
+	int rv = poll ? pfs_log_wait_poll(poll) : pfs_mount_sync_private(mnt);
 	MNT_STAT_END(MNT_STAT_SYNC_MOUNT);
 	return rv;
 }
