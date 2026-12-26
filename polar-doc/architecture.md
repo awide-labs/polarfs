@@ -111,6 +111,20 @@ the check starts wait for a fresh poll. If the head has advanced, the
 log thread applies the new entries from `.pfs-journal` before replying.
 The mount also polls every `poll_interval` seconds.
 
+Reads and metadata calls such as `lseek(SEEK_END)`, `fstat` and `open`
+share one pending POLL per wakeup group on a read-only mount.
+The default is eight groups. The daemon assigns each worker
+to a group using its worker ID modulo the configured
+[`wakeup_concurrency`](configuration.md#changing-options-at-runtime).
+Direct libpfs callers use CPU locality to choose among the same number
+of groups.
+
+The log thread closes each group before it reads the header. A later
+reader starts or joins the next group, even if the previous header read
+is still in flight. The first worker to take the reply shares the result
+with its peers. This limits the log thread to waking at most one worker
+per group.
+
 ## Data layout
 
 | Unit | Size | Meaning |

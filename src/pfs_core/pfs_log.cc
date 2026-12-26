@@ -22,6 +22,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <mutex>
+#include <new>
+
+#include "../ipc/access_spreader.h"
 
 #include "pfs_devio.h"
 #include "pfs_dir.h"
@@ -104,6 +108,107 @@ enum {
 	LOGST_SUSPENDED,
 	LOGST_STOP,
 };
+
+static void pfs_log_submit(pfs_log_t *log, log_req_t &req);
+static int pfs_log_wait(log_req_t &req);
+
+/*
+ * Each wakeup group has one pending batch. Once the log thread closes it,
+ * new readers can start another batch. Members keep the old batch alive
+ * until they take the reply, which includes any replica replay.
+ */
+struct pfs_poll_batch {
+	log_req_t req{};
+	tx_qhead replay;
+	std::once_flag reply_once;
+};
+
+struct alignas(pfsutil::kCachelineSize) pfs_poll_group {
+	std::mutex mutex;
+	std::shared_ptr<pfs_poll_batch> pending;
+};
+
+static constexpr size_t poll_group_count = pfsutil::AccessSpreader::kMaxCpus;
+static thread_local int poll_worker_id = -1; /* Direct libpfs callers have no worker ID. */
+
+static bool
+pfs_check_wakeup_concurrency(void *data)
+{
+	int64_t n = *(int64_t *)data;
+	return n > 0 && n <= (int64_t)poll_group_count;
+}
+
+static int64_t wakeup_concurrency = 8;
+PFS_OPTION_REG(wakeup_concurrency, pfs_check_wakeup_concurrency);
+
+void
+pfs_log_set_poll_worker(int worker)
+{
+	PFS_ASSERT(worker >= 0);
+	poll_worker_id = worker;
+}
+
+static size_t
+pfs_log_poll_group_id()
+{
+	/* Only new joins consult the setting. The log thread closes each
+	 * batch through its original group even if the count has changed. */
+	unsigned n = wakeup_concurrency;
+	if (poll_worker_id >= 0)
+		return poll_worker_id % n;
+	return pfsutil::AccessSpreader::cachedCurrent(n);
+}
+
+std::shared_ptr<pfs_poll_batch>
+pfs_log_submit_poll(pfs_log_t *log) noexcept
+{
+	if (pfs_writable(log->log_mount))
+		return {};
+	auto &group = log->log_poll_groups[pfs_log_poll_group_id()];
+	std::lock_guard guard(group.mutex);
+	if (!group.pending) {
+		group.pending = std::make_shared<pfs_poll_batch>();
+		auto &batch = *group.pending;
+		TAILQ_INIT(&batch.replay);
+		batch.req.r_type = LOG_POLL;
+		batch.req.r_otxq = &batch.replay;
+		batch.req.r_poll_group = &group;
+		pfs_log_submit(log, batch.req);
+	}
+	return group.pending;
+}
+
+/*
+ * Close before sampling the header so later readers join a fresh poll.
+ * The caller must not hold log_mtx because pfs_log_submit_poll takes
+ * the group mutex before log_mtx.
+ * A request deferred by replay stays closed.
+ */
+static void
+pfs_log_close_poll(log_req_t *req)
+{
+	auto group = req->r_poll_group;
+	if (!group)
+		return;
+
+	std::lock_guard guard(group->mutex);
+	PFS_ASSERT(group->pending && &group->pending->req == req);
+	group->pending.reset();
+	req->r_poll_group = nullptr;
+}
+
+int
+pfs_log_wait_poll(const std::shared_ptr<pfs_poll_batch> &batch)
+{
+	/* Only one worker waits on the log request. The reply already
+	 * covers replay, even if no member was waiting when it arrived. */
+	std::call_once(batch->reply_once, [&] {
+		pfs_log_wait(batch->req);
+		PFS_ASSERT(batch->req.r_error <= 0);
+		PFS_ASSERT(TAILQ_EMPTY(&batch->replay));
+	});
+	return batch->req.r_error;
+}
 
 /* handle request command */
 enum {
@@ -1759,13 +1864,12 @@ pfs_log_thread_entry(void *arg)
 		    TAILQ_EMPTY(&log->log_reqhead))
 		       err = pthread_cond_timedwait(&log->log_cond,
 			   &log->log_mtx, &ts);
-		/* Close the request set before sampling the journal. Later
-		 * arrivals stay on log_reqhead for the next poll. */
 		TAILQ_CONCAT(&work_req[0], &log->log_reqhead, r_next);
 		mutex_unlock(&log->log_mtx);
 
 		for (req = TAILQ_FIRST(&work_req[0]); req; req = next) {
 			next = TAILQ_NEXT(req, r_next);
+			pfs_log_close_poll(req);
 			TAILQ_REMOVE(&work_req[0], req, r_next);
 			TAILQ_INSERT_TAIL(&work_req[req->r_type], req, r_next);
 		}
@@ -1874,6 +1978,8 @@ pfs_log_start(pfs_log_t *log)
 	log->log_paxos_ts.tv_nsec = 0;
 	memset(&log->log_leader_latest, 0, sizeof(log->log_leader_latest));
 
+	log->log_poll_groups = new (std::nothrow) pfs_poll_group[poll_group_count];
+	PFS_VERIFY(log->log_poll_groups != nullptr);
 	err = pthread_create(&log->log_tid, NULL, pfs_log_thread_entry, log);
 	if (err) {
 		log->log_tid = 0;
@@ -1897,6 +2003,9 @@ pfs_log_stop(pfs_log_t *log)
 		PFS_VERIFY(rv == 0);
 		log->log_tid = 0;
 	}
+
+	delete[] log->log_poll_groups;
+	log->log_poll_groups = nullptr;
 
 	// close fd of log file
 	if (log->log_file) {
@@ -1966,31 +2075,22 @@ pfs_log_preload(pfs_log_t *log)
 	return 0;
 }
 
-int
-pfs_log_request_impl(pfs_log_t *log, int type, pfs_tx_t *itx, struct tx_qhead
-    *otxq, int host_id, int next_host_id)
+static void
+pfs_log_submit(pfs_log_t *log, log_req_t &req)
 {
-	log_req_t req;
-
-	/* log thread must start. */
 	PFS_ASSERT(log->log_tid != 0);
-
-	memset(&req, 0, sizeof(req));
-	req.r_type = type;
 	mutex_init(&req.r_mtx);
 	cond_init(&req.r_cond, NULL);
-	req.r_error = 0;
-	req.r_done = false;
-	req.r_itx = itx;
-	req.r_otxq = otxq;
-	req.r_hostid = host_id;
-	req.r_next_hostid = next_host_id;
 
 	mutex_lock(&log->log_mtx);
 	TAILQ_INSERT_TAIL(&log->log_reqhead, &req, r_next);
 	cond_signal(&log->log_cond);
 	mutex_unlock(&log->log_mtx);
+}
 
+static int
+pfs_log_wait(log_req_t &req)
+{
 	mutex_lock(&req.r_mtx);
 	while (!req.r_done)
 		cond_wait(&req.r_cond, &req.r_mtx);
@@ -1999,6 +2099,20 @@ pfs_log_request_impl(pfs_log_t *log, int type, pfs_tx_t *itx, struct tx_qhead
 	mutex_destroy(&req.r_mtx);
 	cond_destroy(&req.r_cond);
 	return req.r_error;
+}
+
+int
+pfs_log_request_impl(pfs_log_t *log, int type, pfs_tx_t *itx, struct tx_qhead
+    *otxq, int host_id, int next_host_id)
+{
+	log_req_t req{};
+	req.r_type = type;
+	req.r_itx = itx;
+	req.r_otxq = otxq;
+	req.r_hostid = host_id;
+	req.r_next_hostid = next_host_id;
+	pfs_log_submit(log, req);
+	return pfs_log_wait(req);
 }
 
 void
