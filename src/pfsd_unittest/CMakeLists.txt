@@ -117,6 +117,23 @@ target_link_libraries(pfs_lease_hold
     pfs_test
 )
 
+add_executable(pfs_replica_read_test
+    pfs_replica_read_test.cc
+)
+
+target_link_libraries(pfs_replica_read_test
+    pfs_test
+    gtest
+)
+
+add_executable(pfs_replica_bench
+    ${PROJECT_SOURCE_DIR}/test/replica_bench/pfs_replica_bench.cc
+)
+
+target_link_libraries(pfs_replica_bench
+    pfs
+)
+
 add_executable(pfs_hole_bench
     pfs_hole_bench.cc
 )

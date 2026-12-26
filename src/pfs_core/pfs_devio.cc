@@ -548,6 +548,10 @@ pfsdev_flush(int devi)
 	return pfsdev_do_io(dev, io);
 }
 
+#ifdef PFS_TEST
+thread_local uint64_t pfs_test_pread_count;
+#endif
+
 int
 pfsdev_pread_flags(int devi, void *buf, size_t len, uint64_t bda, int flags)
 {
@@ -560,6 +564,9 @@ pfsdev_pread_flags(int devi, void *buf, size_t len, uint64_t bda, int flags)
 	PFS_ASSERT((bda % PBD_SECTOR_SIZE) == 0);
 	PFS_ASSERT(len > 0 && (len % PBD_SECTOR_SIZE) == 0);
 
+#ifdef PFS_TEST
+	++pfs_test_pread_count;
+#endif
 	io = pfs_io_create(dev, PFSDEV_REQ_RD, buf, len, bda, flags);
 	PFS_VERIFY(io != NULL);
 

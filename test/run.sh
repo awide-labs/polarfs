@@ -79,6 +79,9 @@ echo ""
 echo "Formatting..."
 ./bin/pfs -C disk mkfs -f "$TEST_LOOP_DEVICE_NAME"
 
+# Run the two libpfs mounts before starting pfsdaemon.
+bash test/run-replica-read-test.sh
+
 # Seed the pfsadm read-test file now; pfs write is mount-exclusive.
 echo "Seeding file for pfsadm read test..."
 export PFSADM_READ_REF="/tmp/pfsadm_read_ref.bin"

@@ -19,6 +19,9 @@
 #include <sys/queue.h>
 #include <pthread.h>
 #include <memory>
+#ifdef PFS_TEST
+#include <atomic>
+#endif
 
 #include "pfs_paxos.h"
 #include "pfs_tx.h"
@@ -48,6 +51,16 @@ enum {
 
 	LOG_NMAX,
 };
+
+#ifdef PFS_TEST
+/* Only libpfs_test can pause a poll or count its I/O and replies. */
+extern void (*pfs_mount_test_replay_hook)(void);
+extern void (*pfs_log_test_header_read_hook)(void);
+extern void (*pfs_log_test_poll_submitted_hook)(void);
+extern std::atomic<uint64_t> pfs_test_leader_reads;
+extern std::atomic<uint64_t> pfs_test_poll_replies;
+extern std::atomic<uint64_t> pfs_test_sync_joins;
+#endif
 
 struct pfs_poll_group;
 struct pfs_poll_batch;

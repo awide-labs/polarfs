@@ -143,6 +143,9 @@ int	pfsdev_info(int devi, pbdinfo_t *pi);
 int	pfsdev_reload(int devi);
 int	pfsdev_trim(int devi, uint64_t bda);
 int	pfsdev_flush(int devi);
+#ifdef PFS_TEST
+extern thread_local uint64_t pfs_test_pread_count;
+#endif
 int	pfsdev_pread_flags(int devi, void *buf, size_t len, uint64_t bda,
 	    int flags);
 int	pfsdev_pwrite_flags(int devi, void *buf, size_t len, uint64_t bda,
