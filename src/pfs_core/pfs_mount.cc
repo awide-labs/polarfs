@@ -300,6 +300,11 @@ pfs_mount_needsync(pfs_mount_t *mnt)
 	return !pfs_writable(mnt) || !skip;
 }
 
+#ifdef PFS_TEST
+void (*pfs_mount_test_replay_hook)(void);
+std::atomic<uint64_t> pfs_test_sync_joins{0};
+#endif
+
 /* Replica metadata calls and poll-first reads share the same pending
  * groups as reads with data I/O in flight. */
 pfs_mount_poll
@@ -324,6 +329,10 @@ pfs_mount_sync_private(pfs_mount_t *mnt)
 		if (!TAILQ_EMPTY(&rplhead)) {
 			if (pfs_writable(mnt) && pfs_loggable(mnt))
 				pfs_etrace("new log entries found, another writer exists!\n");
+#ifdef PFS_TEST
+			if (pfs_mount_test_replay_hook)
+				pfs_mount_test_replay_hook();
+#endif
 			pfs_txlist_replay(mnt, &rplhead);
 		}
 	}
@@ -344,6 +353,10 @@ int
 pfs_mount_sync(pfs_mount_t *mnt)
 {
 	auto poll = pfs_mount_sync_begin(mnt);
+#ifdef PFS_TEST
+	if (poll.batch)
+		++pfs_test_sync_joins;
+#endif
 	return pfs_mount_sync_finish(mnt, poll);
 }
 
