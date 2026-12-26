@@ -132,6 +132,7 @@ int		_pfs_tx_recreate_op(pfs_tx_t *tx, pfs_logentry_phy_t *le,
 		    pfs_txop_t **topp, const char *func, const char *name,
 		    int line);
 int		pfs_tx_commit(pfs_tx_t *tx);
+void		pfs_txlist_apply(pfs_mount_t *mnt, struct tx_qhead *txq);
 void		pfs_txlist_replay(pfs_mount_t *mnt, struct tx_qhead *txq);
 int		pfs_tx_log(pfs_tx_t *tx, uint64_t head_txid, uint64_t head_lsn,
 		    uint64_t head_offset, char *buf, int buflen);

@@ -255,9 +255,6 @@ PFS_OPTION_REG(discard_ninp, pfs_check_ival_normal);
 static int64_t poll_interval = 1;
 PFS_OPTION_REG(poll_interval, pfs_check_ival_normal);
 
-static int64_t metadata_check_concurrency = 16;
-PFS_OPTION_REG(metadata_check_concurrency, pfs_check_ival_normal);
-
 static int64_t readtx_skip_sync = PFS_OPT_ENABLE;
 PFS_OPTION_REG(readtx_skip_sync, pfs_check_ival_switch);
 
@@ -306,14 +303,6 @@ pfs_mount_needsync(pfs_mount_t *mnt)
 int
 pfs_mount_sync(pfs_mount_t *mnt)
 {
-	if (mnt->mnt_log.log_header_checker != nullptr) {
-		bool updated =
-			mnt->mnt_log.log_header_checker->log_head_lsn_changed();
-		if (!updated) {
-			return 0;
-		}
-	}
-
 	int rv;
 	struct tx_qhead rplhead;
 	MNT_STAT_BEGIN();
@@ -585,14 +574,6 @@ pfs_create_mount(const char *cluster, const char *pbdname, int host_id,
 	mnt->mnt_flags = flags;
 	mnt->mnt_ioch_desc = iodesc;
 
-	mnt->mnt_log.log_metadata_check_concurrency =
-		metadata_check_concurrency;
-	if (mnt->mnt_log.log_metadata_check_concurrency > 0) {
-		mnt->mnt_log.log_header_checker =
-			new pfs_group_log_header_checker(
-				metadata_check_concurrency, mnt);
-	}
-
 	*mntp = mnt;
 	return 0;
 
@@ -698,8 +679,6 @@ pfs_destroy_mount(pfs_mount_t *mnt)
 	mnt->mnt_status = 0;
 	mnt->mnt_admin = NULL;
 	mnt->mnt_discard_force = false;
-
-	delete mnt->mnt_log.log_header_checker;
 
 	pfs_mem_free(mnt, M_MOUNT);
 }

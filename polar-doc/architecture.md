@@ -104,19 +104,12 @@ forces this; see [`flushlog`](tools.md#flushlog).
 
 ### How read-only hosts follow the writer
 
-RO hosts learn about changes by replaying the journal. Before a read, a
-worker thread on an RO host queues a POLL request, served by a single POLL
-thread. The POLL thread checks whether the journal position in `.pfs-paxos`
-has changed and, if so, replays the new entries from `.pfs-journal`, then
-lets the read proceed. Threads that find a POLL already in progress wait for
-it instead of starting another, similar to a group commit.
-
-To keep the single POLL thread from becoming a bottleneck, a worker first
-reads the journal position itself and queues a POLL only when it differs
-from the last replayed position. These header reads are limited to
-`metadata_check_concurrency` at a time: workers are grouped by CPU locality,
-and each group has at most one read in flight while the others wait for its
-result. The RO host also polls on its own every `poll_interval` seconds.
+Before returning file data, a read-only mount asks its log thread to
+poll the journal. By default the log thread reads the header in
+`.pfs-paxos` once for the requests already queued. Readers arriving after
+the check starts wait for a fresh poll. If the head has advanced, the
+log thread applies the new entries from `.pfs-journal` before replying.
+The mount also polls every `poll_interval` seconds.
 
 ## Data layout
 
