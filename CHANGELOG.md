@@ -8,6 +8,16 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Read-only mounts overlap aligned, mapped reads up to 1 MiB with one
+  journal poll, including reads spanning fragments or blocks. Larger
+  reads poll first and avoid the speculative buffer copy. The replica
+  log thread batches polls for data reads and metadata calls and
+  distributes wakeups across eight groups by default. Set
+  `wakeup_concurrency` at runtime to change the group count independently
+  of the daemon's IPC queues.
+
 ### Fixed
 
 - A read on a read-only mount could miss a change that the read-write host

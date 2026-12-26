@@ -184,6 +184,15 @@ extern bool pfs_mount_test_skip_node_lock;
 extern int (*pfs_mount_test_orphans_reclaim_hook)(pfs_mount_t *mnt);
 #endif
 
+/* Keep the sync timer running while a reader waits for its data. */
+struct pfs_mount_poll {
+	struct timeval start;
+	std::shared_ptr<pfs_poll_batch> batch;
+};
+
+pfs_mount_poll pfs_mount_sync_begin(pfs_mount_t *mnt);
+int pfs_mount_sync_finish(pfs_mount_t *mnt, pfs_mount_poll &poll);
+
 pfs_mount_t *	pfs_get_mount(const char *pbdname);
 pfs_mount_t *	pfs_get_mount_byid(int mntid);
 void		pfs_put_mount(pfs_mount_t *mnt);

@@ -63,6 +63,11 @@ Jan 14 18:25:28 all             pfs_threads     20         N/A         N/A
 Jan 14 18:25:28 all             pfs_act_threads 6          N/A         N/A
 ```
 
+On a read-only mount, a worker can submit a page read and a journal
+poll together. For these reads, `mount_sync` includes the overlapping
+wait for the page. Adding `mount_sync` and `dev_read` latencies would
+count part of that time twice.
+
 `iostat` works the same way with `devstat_enable`.
 
 ## Logs

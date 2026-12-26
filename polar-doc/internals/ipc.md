@@ -139,10 +139,13 @@ If it creates none, `pfsd_mount()` creates the default pools below:
 
 With the ordinary `pfsd_pread()` / `pfsd_pwrite()` calls, data is copied
 between the caller's buffer and a pool buffer. The zero-copy calls avoid
-that copy: the caller registers a file-descriptor-backed buffer after
-`pfsd_mount()`, and device I/O runs directly out of it. A registered buffer
-ID stays valid across `pfsd_remount()`; `pfsd_umount()` drops it, so it has to
-be registered again after the next mount.
+that copy by registering a file-descriptor-backed buffer after
+`pfsd_mount()`. The daemon can use this buffer directly. On read-only
+mounts it can also [overlap a page read with the header
+check](../architecture.md#how-read-only-hosts-follow-the-writer) and copy
+the validated page into the registered buffer. A registered buffer ID
+stays valid across `pfsd_remount()`. Register it again after `pfsd_umount()`
+and the next mount.
 
 ### SharedIndexedMemPool
 
