@@ -89,6 +89,7 @@ pfs_tls_destroy(void *data)
 			tls->tls_ioqueue[i] = NULL;
 		}
 	}
+	pfs_mem_free(tls->tls_read_buf, M_IO_TMPBUF);
 	pfs_mem_free(tls, M_TLS);
 	pfs_mntstat_nthreads_change(-1);
 }

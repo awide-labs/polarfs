@@ -109,10 +109,12 @@ poll the journal. By default the log thread reads the header in
 `.pfs-paxos` once for the requests already queued. Readers arriving after
 the check starts wait for a fresh poll. If the head has advanced, the
 log thread applies the new entries from `.pfs-journal` before replying.
+It can do this even when the only reader is waiting for a long scan.
 The mount also polls every `poll_interval` seconds.
 
-Reads and metadata calls such as `lseek(SEEK_END)`, `fstat` and `open`
-share one pending POLL per wakeup group on a read-only mount.
+Workers in a wakeup group share one pending POLL per mount. This includes
+metadata calls such as `lseek(SEEK_END)`, `fstat` and `open`, reads that
+poll first and reads that overlap data I/O with the poll.
 The default is eight groups. The daemon assigns each worker
 to a group using its worker ID modulo the configured
 [`wakeup_concurrency`](configuration.md#changing-options-at-runtime).
@@ -121,9 +123,30 @@ of groups.
 
 The log thread closes each group before it reads the header. A later
 reader starts or joins the next group, even if the previous header read
-is still in flight. The first worker to take the reply shares the result
-with its peers. This limits the log thread to waking at most one worker
-per group.
+is still in flight. A metadata caller waits for the reply immediately.
+A worker with data I/O in flight waits for its own data first. The first
+worker to take the reply shares the result with its peers. This limits
+the log thread to waking at most one worker per group.
+
+For a sector-aligned read of up to 1 MiB, the worker checks that the
+entire range is mapped and within the file. It records the inode's
+replay version and looks up both physical blocks if the read crosses
+a block boundary. It queues the data in fragments of up to 16 KiB
+into a private buffer and requests one POLL for the whole read.
+For example, an aligned 128 KiB scan starting at offset zero can have
+eight fragments in flight while the log thread checks the journal.
+
+After all fragments and any replay complete, the worker copies the data
+only if the inode is still valid and its replay version has not changed.
+Replay affecting a different file need not cause a second read. If replay
+invalidated the inode, the worker resolves the whole request again,
+including checking for a new end of file. Each worker grows its private
+buffer on demand up to 1 MiB and retains it until the thread exits.
+
+Holes, unaligned reads, reads past the cached end of file and requests
+larger than 1 MiB use the ordinary poll-first path. This avoids copying
+large scans through the private buffer. Writable mounts do not perform
+speculative reads.
 
 ## Data layout
 

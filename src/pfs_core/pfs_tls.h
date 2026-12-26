@@ -56,11 +56,8 @@ typedef struct pfs_tls {
 	 * it corresponds to.
 	 */
 	pfs_ioq_t	*tls_ioqueue[PFS_MAX_NCHD];	/* private data for dev */
-	/*
-	 * This field is only used by disk dev to convert
-	 * unaligned ptr to aligned ptr.
-	 */
-	char		*tls_directio_buf;
+	char		*tls_read_buf;	/* speculative read on a replica */
+	size_t		tls_read_capacity;
 } pfs_tls_t;
 
 pfs_tls_t 	*pfs_current_tls();

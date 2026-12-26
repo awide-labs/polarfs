@@ -300,6 +300,17 @@ pfs_mount_needsync(pfs_mount_t *mnt)
 	return !pfs_writable(mnt) || !skip;
 }
 
+/* Replica metadata calls and poll-first reads share the same pending
+ * groups as reads with data I/O in flight. */
+pfs_mount_poll
+pfs_mount_sync_begin(pfs_mount_t *mnt)
+{
+	pfs_mount_poll poll{};
+	pfs_mntstat_prepare(&poll.start, MNT_STAT_API_NONE);
+	poll.batch = pfs_log_submit_poll(&mnt->mnt_log);
+	return poll;
+}
+
 /* Writable mounts handle replay in the polling thread. */
 static int
 pfs_mount_sync_private(pfs_mount_t *mnt)
@@ -321,13 +332,19 @@ pfs_mount_sync_private(pfs_mount_t *mnt)
 }
 
 int
+pfs_mount_sync_finish(pfs_mount_t *mnt, pfs_mount_poll &poll)
+{
+	int rv = poll.batch ? pfs_log_wait_poll(poll.batch) :
+	    pfs_mount_sync_private(mnt);
+	MNT_STAT_END_VALUE(MNT_STAT_SYNC_MOUNT, &poll.start);
+	return rv;
+}
+
+int
 pfs_mount_sync(pfs_mount_t *mnt)
 {
-	MNT_STAT_BEGIN();
-	auto poll = pfs_log_submit_poll(&mnt->mnt_log);
-	int rv = poll ? pfs_log_wait_poll(poll) : pfs_mount_sync_private(mnt);
-	MNT_STAT_END(MNT_STAT_SYNC_MOUNT);
-	return rv;
+	auto poll = pfs_mount_sync_begin(mnt);
+	return pfs_mount_sync_finish(mnt, poll);
 }
 
 void

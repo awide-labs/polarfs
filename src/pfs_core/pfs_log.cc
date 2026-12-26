@@ -61,7 +61,8 @@
  * for syncing and the modification operation is tried again.
  *
  * On a read-only mount the log thread applies changes before replying
- * to any poll. Readers wait for the reply before resolving file data.
+ * to any poll. A reader can have private data I/O in flight during
+ * the poll and must validate the mapping before returning the data.
  *
  * On a writable mount replay is delegated to a caller, since
  * there are multiple file IO threads each requesting a tx for log IO.
@@ -1304,7 +1305,8 @@ pfs_log_finish_replay(pfs_log_t *log, struct tx_qhead *replay)
 }
 
 /*
- * Apply changes before replying to any poll. A writer may hold
+ * Every batch member may still be waiting for data I/O. Apply the list
+ * here so a slow scan cannot hold up unrelated polls. A writer may hold
  * the metadata lock while waiting for this thread to process LOG_WRITE,
  * so only replicas can replay here.
  */

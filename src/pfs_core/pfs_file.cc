@@ -1033,32 +1033,181 @@ pfs_file_xftruncate(pfs_file_t *file, off_t len)
 	return err;
 }
 
+/* Grow on demand and reuse the allocation across sequential reads. */
+static char *
+pfs_file_read_buffer(size_t len)
+{
+	auto tls = pfs_current_tls();
+	if (len <= tls->tls_read_capacity)
+		return tls->tls_read_buf;
+
+	void *buf = NULL;
+	size_t capacity = roundup(len, PFS_FRAG_SIZE);
+	if (pfs_mem_memalign(&buf, PBD_SECTOR_SIZE, capacity, M_IO_TMPBUF) != 0)
+		return NULL;
+	pfs_mem_free(tls->tls_read_buf, M_IO_TMPBUF);
+	tls->tls_read_buf = (char *)buf;
+	tls->tls_read_capacity = capacity;
+	return tls->tls_read_buf;
+}
+
+/* Look up a range within one block while the caller holds the inode and
+ * replay locks. An unwritten suffix must use the ordinary hole handling. */
+static bool
+pfs_file_map_read(pfs_inode_t *in, pfs_blkid_t id, off_t end, pfs_blkno_t *block)
+{
+	off_t holeoff;
+	pfs_inode_map(in, id, block, &holeoff);
+	return *block != 0 && end <= holeoff;
+}
+
+struct pfs_read_range {
+	int64_t version;
+	pfs_blkno_t block;
+	pfs_blkno_t next;
+	size_t blkoff;
+	size_t first; /* Bytes in the first block. */
+};
+
+/* Return false when the read must take the ordinary path. */
+static bool
+pfs_file_map_range(pfs_inode_t *in, uint64_t btime, size_t len, off_t off,
+    pfs_read_range *range)
+{
+	pfs_mount_t *mnt = in->in_mnt;
+	if (pfs_writable(mnt) || !pfs_loggable(mnt) || !pfs_inited(mnt))
+		return false;
+
+	/* Bound per-worker scratch space and avoid copying large scans. */
+	constexpr size_t max_overlap = 1U << 20;
+	size_t blksize = mnt->mnt_blksize;
+	if (len == 0 || len > max_overlap || len > blksize ||
+	    off % mnt->mnt_sectsize != 0 || len % mnt->mnt_sectsize != 0)
+		return false;
+
+	/* Resolve both blocks under the same replay version. */
+	pfs_blkid_t id = fblkid(off, blksize);
+	range->blkoff = fblkoff(off, blksize);
+	range->first = MIN(len, blksize - range->blkoff);
+	size_t end = range->blkoff + range->first;
+	pfs_inode_lock(in);
+	pfs_inode_rpl_lock(in);
+
+	bool same_file = in->in_type == PFS_INODET_FILE && in->in_btime == btime;
+	/* Subtract the length to avoid overflowing off + len. */
+	bool within_eof = off <= in->in_size - (off_t)len;
+	if (in->in_stale || !same_file || !within_eof) {
+		pfs_inode_unlock(in);
+		return false;
+	}
+
+	range->version = in->in_rpl_ver;
+	bool mapped = pfs_file_map_read(in, id, end, &range->block);
+	if (mapped && range->first < len)
+		mapped = pfs_file_map_read(in, id + 1, len - range->first,
+		    &range->next);
+	pfs_inode_unlock(in);
+	return mapped;
+}
+
+/* Force the last submission even if the device queue isn't full. */
+static bool
+pfs_file_submit_fragments(pfs_mount_t *mnt, const pfs_read_range &range,
+    char *data, size_t len)
+{
+	int dev = mnt->mnt_ioch_desc;
+	pfs_bda_t bda = range.block * mnt->mnt_blksize + range.blkoff;
+	for (size_t pos = 0; pos < len; ) {
+		if (pos == range.first)
+			bda = range.next * mnt->mnt_blksize;
+		size_t fragoff = fblkoff(bda, mnt->mnt_fragsize);
+		size_t n = MIN(len - pos, mnt->mnt_fragsize - fragoff);
+		int flags = IO_NOWAIT | (pos + n == len ? IO_SUBMIT : 0);
+		if (pfsdev_pread_flags(dev, data + pos, n, bda, flags) < 0) {
+			/* Earlier fragments still reference the private buffer. */
+			if (pos != 0)
+				pfsdev_wait_io(dev);
+			return false;
+		}
+		pos += n;
+		bda += n;
+	}
+	return true;
+}
+
+/*
+ * Overlap one mapped read with the replica's POLL. The old blocks may
+ * already belong to another file, so keep their contents private until
+ * replay has finished and the inode is still valid. Return zero to use
+ * the ordinary read path, skipping a second sync if POLL succeeded.
+ */
+static ssize_t
+pfs_file_try_read(pfs_inode_t *in, uint64_t btime, void *buf, size_t len,
+    off_t off, bool *synced)
+{
+	*synced = false;
+	pfs_read_range range{};
+	if (!pfs_file_map_range(in, btime, len, off, &range))
+		return 0;
+
+	pfs_mount_t *mnt = in->in_mnt;
+	char *data = pfs_file_read_buffer(len);
+	if (!data || !pfs_file_submit_fragments(mnt, range, data, len))
+		return 0;
+
+	auto poll = pfs_mount_sync_begin(mnt);
+	/* Finish the poll even if the data I/O failed. */
+	int err = pfsdev_wait_io(mnt->mnt_ioch_desc);
+	int rv = pfs_mount_sync_finish(mnt, poll);
+	if (rv != 0)
+		return rv;
+	*synced = true;
+	if (err < 0)
+		return 0; /* Retry with the synced mapping. */
+
+	/* Replay of an unrelated inode leaves our completed read usable. */
+	pfs_inode_rpl_lock(in);
+	bool valid = range.version == in->in_rpl_ver && !in->in_stale;
+	pfs_inode_rpl_unlock(in);
+	if (!valid)
+		return 0;
+	memcpy(buf, data, len);
+	return len;
+}
+
+/* Shared by libpfs and the daemon, which supplies its own file position. */
+static ssize_t
+pfs_file_pread_impl(pfs_inode_t *in, uint64_t btime, void *buf, size_t len,
+    off_t off)
+{
+	pfs_mount_t *mnt = in->in_mnt;
+	MNT_STAT_BEGIN();
+	bool synced;
+	ssize_t rlen = pfs_file_try_read(in, btime, buf, len, off, &synced);
+	if (rlen == 0) {
+		int err;
+		tls_read_begin_flags(mnt, !synced && pfs_mount_needsync(mnt));
+		pfs_inode_lock(in);
+		rlen = pfs_file_read(in, buf, len, off, true, btime);
+		err = rlen < 0 ? rlen : 0;
+		pfs_inode_unlock(in);
+		tls_read_end(err);
+		if (err < 0)
+			rlen = err;
+	}
+	MNT_STAT_END(MNT_STAT_FILE_READ);
+	return rlen;
+}
+
 ssize_t
 pfs_file_xpread(pfs_file_t *file, void *buf, size_t len, off_t off)
 {
-	pfs_inode_t *in = file->f_inode;
-	pfs_mount_t *mnt = in->in_mnt;
-	ssize_t rlen;
-	int err;
-	off_t off2;
-	MNT_STAT_BEGIN();
-	if (off == OFFSET_FILE_POS)
-		off2 = file->f_offset;
-	else
-		off2 = off;
+	off_t off2 = off == OFFSET_FILE_POS ? file->f_offset : off;
 	PFS_ASSERT(off2 >= 0);
-
-	rlen = -1;
-	tls_read_begin(mnt);
-	pfs_inode_lock(in);
-	rlen = pfs_file_read(in, buf, len, off2, true, file->f_btime);
-	err = rlen < 0 ? rlen : 0;
-	pfs_inode_unlock(in);
-	tls_read_end(err);
-
-	if (err == 0 && off == -1)
+	ssize_t rlen = pfs_file_pread_impl(file->f_inode, file->f_btime, buf,
+	    len, off2);
+	if (rlen > 0 && off == OFFSET_FILE_POS)
 		__sync_add_and_fetch(&file->f_offset, rlen);
-	MNT_STAT_END(MNT_STAT_FILE_READ);
 	return rlen;
 }
 
