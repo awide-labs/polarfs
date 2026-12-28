@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "pfs_impl.h"
+#include "pfs_devio.h"
 #include "pfs_api.h"
 #include "pfs_util.h"
 #include "pfs_mount.h"
@@ -283,6 +284,7 @@ write_leader(pfs_mount_t *mnt, struct pfs_leader_record *lr)
 
 #ifdef PFS_TEST
 std::atomic<uint64_t> pfs_test_leader_reads{0};
+std::atomic<bool> pfs_test_corrupt_next_leader{false};
 #endif
 
 int
@@ -347,6 +349,10 @@ verify_leader(pfs_mount_t *mnt, struct pfs_leader_record *lr, uint32_t checksum)
 		goto fail;
 	}
 
+#ifdef PFS_TEST
+	if (pfs_test_corrupt_next_leader.exchange(false))
+		checksum ^= 1;
+#endif
 	if (lr->checksum != checksum) {
 		pfs_etrace("verify_leader wrong checksum %x %x",
 		    lr->checksum, checksum);
@@ -378,6 +384,33 @@ _leader_read_one(pfs_mount_t *mnt, struct pfs_leader_record *leader_ret)
 	/* copy what we read even if verify finds a problem */
 	memcpy(leader_ret, &leader, sizeof(struct pfs_leader_record));
 	return rv;
+}
+
+int
+pfs_leader_read_submit(pfs_mount_t *mnt, pfs_leader_sector_t *sector)
+{
+	/* The leader occupies the first sector of block 1, as in pfs_log_preload. */
+	PFS_ASSERT(mnt->mnt_sectsize == PBD_SECTOR_SIZE);
+	int rv = pfsdev_pread_flags(mnt->mnt_ioch_desc, sector->ls_buf,
+	    sizeof(sector->ls_buf), PFS_BLOCK_SIZE, IO_NOWAIT | IO_SUBMIT);
+#ifdef PFS_TEST
+	if (rv == 0)
+		++pfs_test_leader_reads;
+#endif
+	return rv;
+}
+
+int
+pfs_leader_read_finish(pfs_mount_t *mnt, pfs_leader_sector_t *sector,
+    pfs_leader_record_t *leader)
+{
+	int rv = pfsdev_wait_io(mnt->mnt_ioch_desc);
+	if (rv < 0)
+		return rv;
+
+	uint32_t checksum = leader_checksum(&sector->ls_lr);
+	leader_record_in(&sector->ls_lr, leader);
+	return verify_leader(mnt, leader, checksum);
 }
 
 int

@@ -68,6 +68,12 @@ poll together. For these reads, `mount_sync` includes the overlapping
 wait for the page. Adding `mount_sync` and `dev_read` latencies would
 count part of that time twice.
 
+On a replica, `journal_poll` measures elapsed time from the start of
+the journal check through header verification and any journal scan.
+The log thread can submit the next header read before applying the
+previous poll's entries. In that case, `journal_poll` and
+`journal_replay` include some of the same time.
+
 `iostat` works the same way with `devstat_enable`.
 
 ## Logs
