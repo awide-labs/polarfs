@@ -97,6 +97,10 @@ int 	pfs_leader_load(pfs_mount_t *mnt);
 void 	pfs_leader_unload(pfs_mount_t *mnt);
 int 	pfs_leader_write(pfs_mount_t *mnt, pfs_leader_record_t *nl);
 int 	pfs_leader_read(pfs_mount_t *mnt, pfs_leader_record_t *leader_ret);
+/* Finish a successful submission on the same thread before reusing the sector. */
+int	pfs_leader_read_submit(pfs_mount_t *mnt, pfs_leader_sector_t *sector);
+int	pfs_leader_read_finish(pfs_mount_t *mnt, pfs_leader_sector_t *sector,
+	    pfs_leader_record_t *leader);
 
 int	paxos_hostid_local_lock(const char *pbdname, int hostid, const char *caller);
 void	paxos_hostid_local_unlock(int fd);

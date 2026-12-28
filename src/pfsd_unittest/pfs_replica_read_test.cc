@@ -522,6 +522,51 @@ TEST_F(ReplicaRead, GroupClosesBeforeHeaderAndWaitsForReplay)
 	ASSERT_TRUE(remote_write(EXTEND));
 }
 
+TEST_F(ReplicaRead, NextHeaderOverlapsReplay)
+{
+	const int blk = g_next_blk;
+	ASSERT_TRUE(remote_write(OTHER_FILE));
+	auto mnt = pfs_get_mount(g_pbd);
+	ASSERT_NE(mnt, nullptr);
+	auto log = &mnt->mnt_log;
+	auto reads = pfs_test_leader_reads.load();
+	auto replies = pfs_test_poll_replies.load();
+	auto joins = pfs_test_sync_joins.load();
+
+	/* Queue a second poll after the first sample, before its replay. */
+	g_header.arm();
+	auto first = pfs_log_submit_poll(log);
+	EXPECT_TRUE(g_header.wait_parked());
+	bool probe = pfs_test_leader_reads.load() == reads;
+	EXPECT_TRUE(remote_write(blk));
+	auto second = std::async(std::launch::async, local_read, blk);
+	EXPECT_TRUE(wait_for_count(pfs_test_sync_joins, joins + 1));
+	g_replay.arm();
+	g_header.release();
+	EXPECT_TRUE(g_replay.wait_parked());
+	/* With the optional journal probe, the second poll still waits.
+	 * Otherwise its leader read must already have been submitted. */
+	EXPECT_EQ(pfs_test_leader_reads.load() - reads, probe ? 1U : 2U);
+	EXPECT_EQ(pfs_test_poll_replies.load(), replies);
+
+	/* Freeze the second sample. The first poll has completed, but a
+	 * reader arriving after another commit must get a third sample. */
+	g_header.arm();
+	g_replay.release();
+	EXPECT_TRUE(g_header.wait_parked());
+	EXPECT_EQ(pfs_test_poll_replies.load(), replies + 1);
+	EXPECT_TRUE(remote_write(blk + 1));
+	auto late = std::async(std::launch::async, local_read, blk + 1);
+	EXPECT_TRUE(wait_for_count(pfs_test_sync_joins, joins + 2));
+	g_header.release();
+	EXPECT_EQ(pfs_log_wait_poll(first), 0);
+	EXPECT_EQ(second.get(), 'w');
+	EXPECT_EQ(late.get(), 'w');
+	EXPECT_EQ(pfs_test_poll_replies.load(), replies + 3);
+	EXPECT_EQ(pfs_test_leader_reads.load() - reads, probe ? 2U : 3U);
+	pfs_put_mount(mnt);
+}
+
 TEST_F(ReplicaRead, ChangeWakeupConcurrencyWithPendingPolls)
 {
 	auto mnt = pfs_get_mount(g_pbd);

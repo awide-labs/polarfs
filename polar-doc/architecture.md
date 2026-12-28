@@ -128,6 +128,13 @@ A worker with data I/O in flight waits for its own data first. The first
 worker to take the reply shares the result with its peers. This limits
 the log thread to waking at most one worker per group.
 
+With the default `log_skip_journal_probe=1`, the log thread can overlap
+the next header read with replay. If more polls are queued when replay
+starts and no control request is pending, it closes those groups and
+submits their header read. It applies the current entries and replies
+to the current groups before waiting for that read. It then verifies
+the new header and scans forward from the head it just applied.
+
 For a sector-aligned read of up to 1 MiB, the worker checks that the
 entire range is mapped and within the file. It records the inode's
 replay version and looks up both physical blocks if the read crosses
