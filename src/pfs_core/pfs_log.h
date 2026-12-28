@@ -53,11 +53,12 @@ enum {
 };
 
 #ifdef PFS_TEST
-/* Only libpfs_test can pause a poll or count its I/O and replies. */
+/* Replica poll hooks and fault injection are confined to libpfs_test. */
 extern void (*pfs_mount_test_replay_hook)(void);
 extern void (*pfs_log_test_header_read_hook)(void);
 extern void (*pfs_log_test_poll_submitted_hook)(void);
 extern std::atomic<uint64_t> pfs_test_leader_reads;
+extern std::atomic<bool> pfs_test_corrupt_next_leader;
 extern std::atomic<uint64_t> pfs_test_poll_replies;
 extern std::atomic<uint64_t> pfs_test_sync_joins;
 #endif

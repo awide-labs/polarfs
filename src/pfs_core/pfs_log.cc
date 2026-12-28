@@ -204,6 +204,34 @@ pfs_log_close_poll(log_req_t *req)
 	req->r_poll_group = nullptr;
 }
 
+static bool
+pfs_log_take_next_polls(pfs_log_t *log, struct req_qhead *work_req,
+    struct req_qhead *next)
+{
+	/* Don't let polls starve control requests. Check both the current
+	 * dispatch and requests queued since it started. */
+	for (int i = LOG_POLL + 1; i < LOG_NREQ; ++i) {
+		if (!TAILQ_EMPTY(&work_req[i]))
+			return false;
+	}
+
+	log_req_t *req;
+	mutex_lock(&log->log_mtx);
+	TAILQ_FOREACH(req, &log->log_reqhead, r_next) {
+		if (req->r_type != LOG_POLL)
+			break;
+	}
+	if (!req)
+		TAILQ_CONCAT(next, &log->log_reqhead, r_next);
+	mutex_unlock(&log->log_mtx);
+
+	/* Close every group before submitting the read. A later join must
+	 * enqueue a new request, even while the previous replay is running. */
+	TAILQ_FOREACH(req, next, r_next)
+		pfs_log_close_poll(req);
+	return !TAILQ_EMPTY(next);
+}
+
 int
 pfs_log_wait_poll(const std::shared_ptr<pfs_poll_batch> &batch)
 {
@@ -1337,6 +1365,48 @@ pfs_log_replay_on_replica(pfs_log_t *log, struct tx_qhead *replay)
 	MNT_STAT_END(MNT_STAT_JOURNAL_REPLAY);
 }
 
+/*
+ * Replay touches only memory. Use that time to read the next closed set's
+ * header on this thread's I/O queue. Reply to the current set before waiting
+ * for that read, and only then scan from the newly applied head.
+ */
+static int
+pfs_log_replay_and_poll(pfs_log_t *log, struct req_qhead *work_req)
+{
+	pfs_mount_t *mnt = log->log_mount;
+	auto polls = &work_req[LOG_POLL];
+	struct req_qhead next;
+	TAILQ_INIT(&next);
+
+	auto replay = TAILQ_FIRST(polls)->r_otxq;
+	if (log_skip_journal_probe != 1 || log->log_paxos_got ||
+	    !pfs_log_take_next_polls(log, work_req, &next)) {
+		pfs_log_replay_on_replica(log, replay);
+		return 0;
+	}
+
+	/* Measure the whole next poll, including time shared with replay. */
+	MNT_STAT_BEGIN();
+	pfs_leader_sector_t sector;
+	int rv = pfs_leader_read_submit(mnt, &sector);
+	pfs_log_replay_on_replica(log, replay);
+	pfs_log_reply_queue(log, polls, 0);
+	TAILQ_CONCAT(polls, &next, r_next);
+
+	pfs_leader_record_t latest;
+	if (rv >= 0)
+		rv = pfs_leader_read_finish(mnt, &sector, &latest);
+	if (rv >= 0) {
+#ifdef PFS_TEST
+		if (pfs_log_test_header_read_hook)
+			pfs_log_test_header_read_hook();
+#endif
+		rv = pfs_log_poll(log, &latest, TAILQ_FIRST(polls));
+	}
+	MNT_STAT_END(MNT_STAT_JOURNAL_POLL);
+	return rv;
+}
+
 static int
 pfs_log_handle_poll(pfs_log_t *log, struct req_qhead *work_req)
 {
@@ -1365,9 +1435,11 @@ pfs_log_handle_poll(pfs_log_t *log, struct req_qhead *work_req)
 		latest = NULL;
 	}
 
-	req = TAILQ_FIRST(&work_req[LOG_POLL]);
-	rv = pfs_log_poll(log, latest, req);
+	rv = pfs_log_poll(log, latest, TAILQ_FIRST(&work_req[LOG_POLL]));
 	MNT_STAT_END(MNT_STAT_JOURNAL_POLL);
+	while (rv > 0 && !pfs_writable(log->log_mount))
+		rv = pfs_log_replay_and_poll(log, work_req);
+
 	if (rv < 0) {
 		/*
 		 * Error occurs while polling. Notify all tx the unfortunate
@@ -1378,11 +1450,7 @@ pfs_log_handle_poll(pfs_log_t *log, struct req_qhead *work_req)
 		return LOG_IO_STOP;
 	}
 
-	if (rv > 0 && !pfs_writable(log->log_mount)) {
-		pfs_log_replay_on_replica(log, req->r_otxq);
-		rv = 0;
-	}
-
+	req = TAILQ_FIRST(&work_req[LOG_POLL]);
 	if (rv == 0) {
 		PFS_ASSERT(TAILQ_EMPTY(req->r_otxq) == true);
 		pfs_log_reply_queue(log, &work_req[LOG_POLL], 0);
