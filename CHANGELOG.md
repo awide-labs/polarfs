@@ -8,6 +8,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.2.2] - 2026-12-29
+
 ### Removed
 
 - The metadata_check_concurrency option has been removed and is now
@@ -369,7 +371,8 @@ released by Alibaba (commit d0c5dc6):
 - Remove pfsdaemon options `-s` (worker sleep interval), `-b` (cpuset binding),
   and `-a` (shm directory), made obsolete by the new IPC implementation
 
-[unreleased]: https://github.com/awide-labs/polarfs/compare/v3.2.1..master
+[unreleased]: https://github.com/awide-labs/polarfs/compare/v3.2.2..master
+[3.2.2]: https://github.com/awide-labs/polarfs/compare/v3.2.1..v3.2.2
 [3.2.1]: https://github.com/awide-labs/polarfs/compare/v3.2.0..v3.2.1
 [3.2.0]: https://github.com/awide-labs/polarfs/compare/v3.1.0..v3.2.0
 [3.1.0]: https://github.com/awide-labs/polarfs/compare/v3.0.1..v3.1.0
