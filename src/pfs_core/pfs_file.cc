@@ -1069,6 +1069,15 @@ struct pfs_read_range {
 	size_t first; /* Bytes in the first block. */
 };
 
+/* Called under the replay lock on read-only mounts. */
+static bool
+pfs_file_range_valid(const pfs_inode_t *in, uint64_t btime, size_t len, off_t off)
+{
+	/* Subtract the length to avoid overflowing off + len. */
+	return !in->in_stale && in->in_type == PFS_INODET_FILE &&
+	    in->in_btime == btime && off <= in->in_size - (off_t)len;
+}
+
 /* Return false when the read must take the ordinary path. */
 static bool
 pfs_file_map_range(pfs_inode_t *in, uint64_t btime, size_t len, off_t off,
@@ -1093,10 +1102,7 @@ pfs_file_map_range(pfs_inode_t *in, uint64_t btime, size_t len, off_t off,
 	pfs_inode_lock(in);
 	pfs_inode_rpl_lock(in);
 
-	bool same_file = in->in_type == PFS_INODET_FILE && in->in_btime == btime;
-	/* Subtract the length to avoid overflowing off + len. */
-	bool within_eof = off <= in->in_size - (off_t)len;
-	if (in->in_stale || !same_file || !within_eof) {
+	if (!pfs_file_range_valid(in, btime, len, off)) {
 		pfs_inode_unlock(in);
 		return false;
 	}
@@ -1169,9 +1175,20 @@ pfs_file_try_read(pfs_inode_t *in, uint64_t btime, void *buf, size_t len,
 	if (err < 0)
 		return 0; /* Retry with the synced mapping. */
 
-	/* Replay of an unrelated inode leaves our completed read usable. */
+	/* Only revisit the block map if replay touched this inode. Older
+	 * formats cannot report a partial-block truncate through a hole. */
 	pfs_inode_rpl_lock(in);
-	bool valid = range.version == in->in_rpl_ver && !in->in_stale;
+	bool valid = !in->in_stale;
+	if (range.version != in->in_rpl_ver) {
+		pfs_blkid_t id = fblkid(off, mnt->mnt_blksize);
+		valid = pfs_version_has_features(mnt->mnt_disk_version,
+		    PFS_FEATURE_BLKHOLE) &&
+		    pfs_file_range_valid(in, btime, len, off) &&
+		    pfs_inode_map_valid(in, id, range.block, range.version);
+		if (valid && range.first < len)
+			valid = pfs_inode_map_valid(in, id + 1, range.next,
+			    range.version);
+	}
 	pfs_inode_rpl_unlock(in);
 	if (!valid)
 		return 0;
