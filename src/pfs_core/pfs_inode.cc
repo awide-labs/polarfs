@@ -60,14 +60,16 @@ struct pfs_inode_blk_table {
 static int64_t du_nblk_limit = 1;
 PFS_OPTION_REG(du_nblk_limit, pfs_check_ival_normal);
 
-static const 	pfs_dblk_t zerodblk = { 0, 0, 0 };
+static const 	pfs_dblk_t zerodblk = {};
 
 static inline void
-pfs_dblk_init(pfs_dblk_t *dblk, int64_t blkno, int32_t holeoff, int32_t holelen)
+pfs_dblk_init(pfs_dblk_t *dblk, int64_t blkno, int32_t holeoff, int32_t holelen,
+    int64_t rpl_ver)
 {
 	dblk->db_blkno = blkno;
 	dblk->db_holeoff = holeoff;
 	dblk->db_holelen = holelen;
+	dblk->db_rpl_ver = rpl_ver;
 }
 
 static inline void
@@ -730,6 +732,16 @@ pfs_inode_map(pfs_inode_t *in, pfs_blkid_t blkid, pfs_blkno_t *dblkno,
 	}
 }
 
+/* The replica reader holds the replay lock and has ruled out a stale inode.
+ * A freed block can be allocated again at the same physical address. */
+bool
+pfs_inode_map_valid(const pfs_inode_t *in, pfs_blkid_t blkid,
+    pfs_blkno_t blkno, int64_t version)
+{
+	const pfs_dblk_t *dblk = pfs_inode_get_blk(in, blkid);
+	return dblk && dblk->db_blkno == blkno && dblk->db_rpl_ver <= version;
+}
+
 typedef struct pfs_dxent {
 	pfs_avl_node_t	e_avlnode;
 
@@ -1186,6 +1198,10 @@ pfs_inode_build_findex(pfs_inode_t *in)
 		blkcnt++;
 	}
 	PFS_ASSERT(blkcnt == IN_FIELD(in, in_nblock));
+	/* Publish the new mappings just as replay does. A reload must
+	 * invalidate reads that started before the index was rebuilt. */
+	if (!pfs_writable(mnt))
+		++in->in_rpl_ver;
 	(void)blkcnt;
 }
 
@@ -1929,8 +1945,15 @@ pfs_inode_sync_blk_meta(pfs_inode_t *in, const pfs_blktag_phy_t *blktag)
 		return;
 	}
 	dblk = pfs_inode_add_blk(in, blkid);
-	pfs_dblk_init(dblk, btno2blkno(in->in_mnt, MONO_CURR(blktag)),
-	    blktag->bt_holeoff, blktag->bt_holelen);
+	pfs_blkno_t blkno = btno2blkno(in->in_mnt, MONO_CURR(blktag));
+	/* Appending a block also changes the previous tail's list link.
+	 * Only stamp changes that affect the mapping. pfs_put_inode_tx_all()
+	 * publishes this version before releasing the replay lock. */
+	if (dblk->db_blkno != blkno || dblk->db_holeoff != blktag->bt_holeoff ||
+	    dblk->db_holelen != blktag->bt_holelen) {
+		pfs_dblk_init(dblk, blkno, blktag->bt_holeoff,
+		    blktag->bt_holelen, in->in_rpl_ver + 1);
+	}
 }
 
 void

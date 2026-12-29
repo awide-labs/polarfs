@@ -143,12 +143,20 @@ into a private buffer and requests one POLL for the whole read.
 For example, an aligned 128 KiB scan starting at offset zero can have
 eight fragments in flight while the log thread checks the journal.
 
-After all fragments and any replay complete, the worker copies the data
-only if the inode is still valid and its replay version has not changed.
-Replay affecting a different file need not cause a second read. If replay
-invalidated the inode, the worker resolves the whole request again,
-including checking for a new end of file. Each worker grows its private
-buffer on demand up to 1 MiB and retains it until the thread exits.
+After the fragments and replay complete, the worker can copy the data
+immediately if the inode is still valid and its replay version is unchanged.
+If replay touched the inode, the worker checks the file identity, end of
+file and the one or two blocks it read. Each cached block records the
+inode version at which its physical mapping or hole boundary last changed.
+Appending another block leaves those versions intact, even when it
+updates the previous block's link in the allocation list.
+
+The worker retries the whole read if either mapping changed since lookup.
+This catches a truncate followed by reallocation at the same address.
+Rebuilding the inode's block index also invalidates outstanding reads.
+Older disk formats without block hole metadata retain the inode-wide
+check. Each worker grows its private buffer on demand up to 1 MiB and
+retains it until the thread exits.
 
 Holes, unaligned reads, reads past the cached end of file and requests
 larger than 1 MiB use the ordinary poll-first path. This avoids copying

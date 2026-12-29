@@ -64,6 +64,7 @@ typedef struct pfs_dblk {
 	int64_t		db_blkno;
 	int32_t		db_holeoff;
 	int32_t		db_holelen;
+	int64_t		db_rpl_ver;	/* last mapping or hole change on replica */
 } pfs_dblk_t;
 
 typedef struct pfs_writemodify {
@@ -176,6 +177,8 @@ int	pfs_inode_compare(const void *keya, const void *keyb);
 int	pfs_inode_add(pfs_inode_t *in, pfs_blkid_t blkid);
 void 	pfs_inode_map(pfs_inode_t *in, pfs_blkid_t blkid, pfs_blkno_t *dblkno,
 	    off_t *dbhoff);
+bool	pfs_inode_map_valid(const pfs_inode_t *in, pfs_blkid_t blkid,
+	    pfs_blkno_t blkno, int64_t version);
 int	pfs_inode_del_from(pfs_inode_t *in, pfs_blkid_t blkid);
 pfs_inode_t *
 	pfs_inode_get(pfs_mount_t *mnt, pfs_ino_t ino);

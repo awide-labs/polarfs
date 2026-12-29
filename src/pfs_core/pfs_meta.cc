@@ -331,6 +331,10 @@ pfs_metaobj_use_one(pfs_anode_t *an, uint64_t oid, void *data)
 	pfs_anode_nfree_inc(an, oid, -1);
 }
 
+#ifdef PFS_TEST
+thread_local uint64_t pfs_test_reuse_btno = INVALID_BTNO;
+#endif
+
 static pfs_metaobj_phy_t *
 pfs_metaobj_alloc_blktag(pfs_mount_t *mnt, int mtype, pfs_txop_t *top)
 {
@@ -341,7 +345,20 @@ pfs_metaobj_alloc_blktag(pfs_mount_t *mnt, int mtype, pfs_txop_t *top)
 	int err;
 	bool reused;
 
-	if ((val = pfs_bd_get(mnt, BDS_READY)) != (uint64_t)-1) {
+	val = pfs_bd_get(mnt, BDS_READY);
+#ifdef PFS_TEST
+	if (pfs_test_reuse_btno != INVALID_BTNO) {
+		/* Keep the normal allocation and accounting path, but require
+		 * the requested tag to be available for reuse. */
+		if (pfs_bd_find(mnt, BDS_READY, pfs_test_reuse_btno) < 0) {
+			pfs_etrace("requested block tag %lu is not ready for reuse\n",
+			    pfs_test_reuse_btno);
+			return NULL;
+		}
+		val = pfs_test_reuse_btno;
+	}
+#endif
+	if (val != (uint64_t)-1) {
 		pfs_bd_del(mnt, BDS_READY, val);
 		pfs_anode_visit(anroot, val, pfs_metaobj_use_one, NULL);
 		reused = true;

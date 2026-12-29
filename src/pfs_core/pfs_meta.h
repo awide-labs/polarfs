@@ -67,7 +67,7 @@ enum {
 
 #define	INVALID_OID		((uint64_t)-1)
 
-#define	INVALID_BTNO		(0ULL)	// unused
+#define	INVALID_BTNO		(0ULL)	/* no block tag requested */
 #define	INVALID_DENO		(~0ULL)
 #define	INVALID_INO		(~0LL)
 
@@ -176,6 +176,11 @@ void	pfs_meta_visit(pfs_mount_t *mnt, int type, int chunkid, int objid,
 int	pfs_meta_info(pfs_mount_t *mnt, int depth, pfs_printer_t *printer);
 void	pfs_meta_check_set(const pfs_metaobj_phy_t *objbuf, uint32_t nobj);
 void 	pfs_metaobj_dump(const pfs_metaobj_phy_t *mo, int level);
+
+#ifdef PFS_TEST
+/* Select a specific freed block for a test allocation. */
+extern thread_local uint64_t pfs_test_reuse_btno;
+#endif
 
 inline pfs_blktag_phy_t *
 pfs_meta_alloc_blktag(pfs_mount_t *mnt, pfs_txop_t *top)

@@ -52,7 +52,9 @@
 #include "pfs_impl.h"
 #include "pfs_api.h"
 #include "pfs_devio.h"
+#include "pfs_inode.h"
 #include "pfs_log.h"
+#include "pfs_meta.h"
 #include "pfs_mount.h"
 #include "pfs_option.h"
 #include "pfs_tls.h"
@@ -78,10 +80,15 @@ static int g_mount_flags = PFS_RD;
 /* ------------------------------------------------------------------ */
 /* The writer process.                                                */
 
+struct WriterRequest {
+	int blk;
+	uint64_t reuse_btno;
+};
+
 static int
 writer_main(const char *cluster, const char *pbd, int req, int rsp)
 {
-	int blk, rv, fd = -1;
+	int rv, fd = -1;
 
 	rv = pfs_mount(cluster, pbd, 1, PFS_RDWR);
 	if (rv == 0) {
@@ -95,7 +102,9 @@ writer_main(const char *cluster, const char *pbd, int req, int rsp)
 	if (write(rsp, &rv, sizeof(rv)) != sizeof(rv) || rv != 0)
 		return 1;
 
-	while (read(req, &blk, sizeof(blk)) == sizeof(blk)) {
+	WriterRequest request;
+	while (read(req, &request, sizeof(request)) == sizeof(request)) {
+		int blk = request.blk;
 		if (blk == FLUSH) {
 			auto mnt = pfs_get_mount(pbd);
 			rv = pfs_mount_flush(mnt);
@@ -116,7 +125,9 @@ writer_main(const char *cluster, const char *pbd, int req, int rsp)
 			std::vector<char> b(BLK);
 			for (off_t i = 0; i < BLK; i += IOSZ)
 				memset(b.data() + i, 'a' + (blk + i / IOSZ) % 26, IOSZ);
+			pfs_test_reuse_btno = request.reuse_btno;
 			rv = pfs_pwrite(fd, b.data(), BLK, blk * BLK) == BLK ? 0 : -1;
+			pfs_test_reuse_btno = INVALID_BTNO;
 		} else {
 			std::vector<char> b(IOSZ, 'w');
 			rv = pfs_pwrite(fd, b.data(), IOSZ, blk * BLK) ==
@@ -131,13 +142,17 @@ writer_main(const char *cluster, const char *pbd, int req, int rsp)
 	return 0;
 }
 
-/* Send a block number or command to the writer and wait for completion. */
+/* Send a block number or command to the writer and wait for completion.
+ * Only FILL_BLOCK accepts a specific freed block tag for reuse. */
 static bool
-remote_write(int blk)
+remote_write(int blk, uint64_t reuse_btno = INVALID_BTNO)
 {
+	if (reuse_btno != INVALID_BTNO && (blk < FILL_BLOCK || blk >= CUT_BLOCK))
+		return false;
+	WriterRequest request{blk, reuse_btno};
 	int rv = -1;
 
-	return write(g_req, &blk, sizeof(blk)) == sizeof(blk) &&
+	return write(g_req, &request, sizeof(request)) == sizeof(request) &&
 	    read(g_rsp, &rv, sizeof(rv)) == sizeof(rv) && rv == 0;
 }
 
@@ -283,11 +298,31 @@ TEST_F(ReplicaRead, ReuseDataAfterPoll)
 	EXPECT_EQ(local_read(blk), 'w');
 	EXPECT_EQ(pfs_test_pread_count - before, 1U) << "one page";
 
-	/* Even a different block in this inode invalidates the early read. */
+	/* Allocating the next block also relinks the old tail's block tag.
+	 * Neither change affects the page we read. */
 	ASSERT_TRUE(remote_write(blk + 1));
 	before = pfs_test_pread_count;
 	EXPECT_EQ(local_read(blk), 'w');
-	EXPECT_EQ(pfs_test_pread_count - before, 2U) << "two pages";
+	EXPECT_EQ(pfs_test_pread_count - before, 1U);
+
+	/* Request the same tag explicitly. Other freed blocks can be ready.
+	 * The second fmap must wait until after the read, since it polls. */
+	fmap_entry_t map{};
+	map.f_off = (blk + 1) * BLK;
+	ASSERT_EQ(pfs_fmap(g_fd, &map, 1), 0);
+	const auto original = map.f_blkno;
+	ASSERT_GT(original, 0);
+	ASSERT_GT(map.f_btno, 0);
+	ASSERT_TRUE(remote_write(CUT_BLOCK + blk));
+	ASSERT_TRUE(remote_write(EXTEND));
+	ASSERT_TRUE(remote_write(FILL_BLOCK + blk + 1, map.f_btno));
+	auto joins = g_joins.load();
+	before = pfs_test_pread_count;
+	EXPECT_EQ(local_read(blk + 1), 'a' + (blk + 1) % 26);
+	EXPECT_EQ(g_joins.load() - joins, 1U);
+	EXPECT_EQ(pfs_test_pread_count - before, 2U);
+	ASSERT_EQ(pfs_fmap(g_fd, &map, 1), 0);
+	EXPECT_EQ(map.f_blkno, original);
 
 	/* A truncate replayed by this poll must leave the caller's bytes alone. */
 	ASSERT_TRUE(remote_write(TRUNCATE));
@@ -297,14 +332,87 @@ TEST_F(ReplicaRead, ReuseDataAfterPoll)
 	ASSERT_TRUE(remote_write(EXTEND));
 }
 
+TEST_F(ReplicaRead, ReloadDuringRead)
+{
+	const int blk = g_next_blk;
+	ASSERT_TRUE(remote_write(blk));
+	ASSERT_EQ(local_read(blk), 'w');
+	struct stat st;
+	ASSERT_EQ(pfs_fstat(g_fd, &st), 0);
+
+	/* Rebuild the index while a reader still holds its old mapping.
+	 * The stale flag will already be clear when that reader resumes. */
+	g_submitted.arm();
+	auto reader = std::async(std::launch::async, [blk] {
+		auto before = pfs_test_pread_count;
+		EXPECT_EQ(local_read(blk), 'w');
+		return pfs_test_pread_count - before;
+	});
+	EXPECT_TRUE(g_submitted.wait_parked());
+	auto mnt = pfs_get_mount(g_pbd);
+	pfs_inode_invalidate(st.st_ino, mnt);
+	pfs_put_mount(mnt);
+	EXPECT_EQ(local_read(blk), 'w');
+	g_submitted.release();
+	EXPECT_EQ(reader.get(), 2U);
+}
+
+TEST_F(ReplicaRead, ScanRevalidatesBothBlocks)
+{
+	const int blk = g_next_blk;
+	const off_t start = (blk + 1) * BLK - IOSZ;
+	std::vector<char> buf(3 * IOSZ, 'x');
+	ASSERT_TRUE(remote_write(TRUNCATE));
+	ASSERT_TRUE(remote_write(FILL_BLOCK + blk));
+	ASSERT_TRUE(remote_write(FILL_BLOCK + blk + 1));
+	ASSERT_EQ(local_read(blk), 'a' + blk % 26);
+
+	/* Growing the file leaves both mappings intact. */
+	ASSERT_TRUE(remote_write(EXTEND));
+	auto joins = g_joins.load();
+	auto reads = pfs_test_pread_count;
+	ASSERT_EQ(pfs_pread(g_fd, buf.data(), buf.size(), start), (ssize_t)buf.size());
+	EXPECT_EQ(g_joins.load() - joins, 1U);
+	EXPECT_EQ(pfs_test_pread_count - reads, 2U);
+	EXPECT_EQ(buf.front(), 'a' + (blk + BLK / IOSZ - 1) % 26);
+	EXPECT_EQ(buf[IOSZ], 'a' + (blk + 1) % 26);
+	EXPECT_EQ(buf.back(), 'a' + (blk + 2) % 26);
+
+	/* Restore the same physical block, hole boundary and EOF before the
+	 * poll. The second block's generation must still force a retry. */
+	ASSERT_TRUE(remote_write(CUT_BLOCK + blk + 1));
+	ASSERT_TRUE(remote_write(FILL_BLOCK + blk + 1));
+	ASSERT_TRUE(remote_write(EXTEND));
+	joins = g_joins.load();
+	reads = pfs_test_pread_count;
+	ASSERT_EQ(pfs_pread(g_fd, buf.data(), buf.size(), start), (ssize_t)buf.size());
+	EXPECT_EQ(g_joins.load() - joins, 1U);
+	EXPECT_EQ(pfs_test_pread_count - reads, 4U);
+	EXPECT_EQ(buf.back(), 'a' + (blk + 2) % 26);
+}
+
 TEST_F(ReplicaRead, ScanUsesOnePoll)
 {
 	const int blk = g_next_blk;
-	/* Allocate in reverse order so a contiguous physical read cannot
-	 * stand in for looking up the second block. */
-	ASSERT_TRUE(remote_write(FILL_BLOCK + blk + 1));
-	ASSERT_TRUE(remote_write(FILL_BLOCK + blk));
-	ASSERT_EQ(local_read(blk), 'a' + blk % 26);
+	/* Allocation order depends on which blocks earlier tests freed.
+	 * Reuse two known tags in descending physical order so reading
+	 * straight through the boundary cannot produce the right data. */
+	ASSERT_TRUE(remote_write(blk));
+	ASSERT_TRUE(remote_write(blk + 1));
+	fmap_entry_t map[2]{};
+	map[0].f_off = blk * BLK;
+	map[1].f_off = (blk + 1) * BLK;
+	ASSERT_EQ(pfs_fmap(g_fd, map, 2), 0);
+	ASSERT_GT(map[0].f_btno, 0);
+	ASSERT_GT(map[1].f_btno, 0);
+	const int high = map[0].f_blkno > map[1].f_blkno ? 0 : 1;
+	ASSERT_TRUE(remote_write(TRUNCATE));
+	ASSERT_TRUE(remote_write(EXTEND));
+	ASSERT_TRUE(remote_write(FILL_BLOCK + blk, map[high].f_btno));
+	ASSERT_TRUE(remote_write(FILL_BLOCK + blk + 1, map[1 - high].f_btno));
+	ASSERT_EQ(pfs_fmap(g_fd, map, 2), 0);
+	ASSERT_GT(map[0].f_blkno, map[1].f_blkno);
+	ASSERT_GT(map[1].f_blkno, 0);
 
 	/* All requests cross a block. One sector over 1 MiB must already
 	 * take the poll-first path and leave the cached buffer alone. */
