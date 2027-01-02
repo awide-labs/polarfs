@@ -99,7 +99,7 @@ same values. Boolean options take `0` (off) or `1` (on).
 |---|---|---|
 | **Mount** | | |
 | `discard_interval` | 5 | Seconds between runs of the block discard thread |
-| `discard_period` | 100 | Maximum seconds the discard thread spends per run |
+| `discard_period` | 100 | Seconds the discard thread waits before it retries a discard batch that an earlier mount left unfinished |
 | `discard_ninp` | 500 | Maximum number of blocks discarded per run |
 | `poll_interval` | 1 | Seconds between metadata polls on read-only mounts |
 | `wakeup_concurrency` | 8 | Wakeup groups per mount for replica reads and metadata calls (1–256). Independent of the IPC queue count (`-q`) |

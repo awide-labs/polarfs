@@ -86,14 +86,14 @@ Inode Info:
 
 - Description: This command is used to query the metadata that is stored in one chunk or all chunks on a disk from the super blocks of these chunks.
 - Options:
-   - `-m`: queries the metadata that is stored in one chunk or all chunks on the disk. If you do not configure this option, the system returns the headers of these chunks.
+   - `-m`: queries the metadata that is stored in one chunk or all chunks on the disk. The command mounts the disk read-only and replays the journal, so the output includes all committed changes. If you do not configure this option, the system returns the headers of these chunks, followed by the numbers of free and used metadata objects. These numbers are read from the chunks directly and can be out of date until the journal is trimmed (see [`flushlog`](#flushlog)).
    - `-t`: specifies the type of metadata that you want to query. The value 1 specifies to query block tags. The value 2 specifies to query directory entries. The value 3 specifies to query inodes.
    - `-c`: specifies the ID of the chunk that stores the metadata you want to query.
    - `-o`: specifies the serial number of the Metadata object that you want to query.
 - Examples:
 
 ```bash
-# Query the headers of all chunks on the nvme1n1 disk and the metadata that is stored in these chunks.
+# Query the headers of all chunks on the nvme1n1 disk and the numbers of free and used metadata objects.
 $ sudo pfs -C disk dumpfs nvme1n1
 chunk 0:
     ck_magic   0x504653434a
@@ -255,7 +255,7 @@ chunk 0 has used 4 objects:
 - Description: This command is used to write all log entries of the journal file on a disk to the metadata on the disk and to trim the journal file until it contains no log entries. The command mounts the disk in read/write mode, so it acquires the RW lease and fails with `EBUSY` while another host holds the lease (see the [RW lease guide](rw-lease.md)).
    - A metadata change is committed when its log entries are written to the journal file and the journal header in `.pfs-paxos` is updated. The changed metadata sectors in the chunks are written later, when the journal is trimmed: the sectors are written, and then the start of the journal is moved past the transactions they belong to. Trimming the journal is unrelated to the device-level trim (discard) that the `fstrim` command issues.
    - The journal is not trimmed after every change but in batches: when many transactions have accumulated since the last trim (tens of thousands by default; see the `trimgroup_*` and `log_trim_interval` options) or when the journal runs out of space. Until then, committed transactions accumulate in the journal: the metadata in the chunks is out of date, read-only hosts read the changes from the journal, and a host that mounts the disk after a crash replays them.
-   - Run this command to write all committed changes to the metadata in the chunks, for example before you inspect the chunk headers with `dumpfs`, which reads the disk directly. After the command, `dumple` shows no log entries; `dumple -a` still shows them.
+   - Run this command to write all committed changes to the metadata in the chunks, for example before you read the free and used object counts that `dumpfs` without `-m` takes from the chunks directly. The chunk headers themselves are not changed through the journal. `info`, `map` and `dumpfs -m` replay the journal and do not need this command. After the command, `dumple` shows no log entries; `dumple -a` still shows them.
 - Options: None.
 - Examples:
 
