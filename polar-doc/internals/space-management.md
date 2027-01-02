@@ -65,7 +65,7 @@ fixed-size arrays, called *metasets* in the code:
 
 That is 836 KB of metadata per chunk. The number of inodes and directory
 entries is fixed when the chunk is formatted and grows only when chunks are
-added. The ASCII drawing at the top of `cmd_mkfs.cc` shows outdated sizes.
+added.
 
 ### Chunk header
 
