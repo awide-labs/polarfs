@@ -10,3 +10,5 @@ For using PolarFS, see the [documentation index](../README.md).
   protocol, the watchdog, and the test suite.
 - [Logging and Tracing](logging.md): where log output comes from and goes,
   and why some of it can't be configured.
+- [Space Management](space-management.md): how allocation metadata is stored
+  and updated, and what happens when files grow, shrink or are deleted.
