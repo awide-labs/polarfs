@@ -179,8 +179,11 @@ sizes cannot be created.
 The file system uses whole chunks only: a disk must be at least 10 GB, and
 the space after the last whole 10 GB is not used. The chunk is the unit of
 data distribution in the Alibaba Cloud version of PolarFS; here it matters
-only for formatting, growing (see [Growing a disk](usage.md#growing-a-disk))
-and chunk-level backup.
+only for formatting, growing (see [Growing a disk](usage.md#growing-a-disk)),
+spreading allocations evenly over the disk, and chunk-level backup.
+
+How allocation metadata is stored and updated is described in
+[Space Management](internals/space-management.md).
 
 ## I/O behaviour
 
