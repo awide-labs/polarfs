@@ -177,11 +177,15 @@ have the destination mounted during a restore. See [`chunk`](tools.md#chunk).
 With `diskdev_trim_enable=1`, the default, PolarFS discards freed blocks on
 the device in the background, so thin-provisioned storage gets the space
 back. To discard all unused blocks at once, for example after turning the
-option on, run `fstrim` as the only writer of the file system:
+option on, run `fstrim -a` as the only writer of the file system:
 
 ```bash
-pfs -C disk -H 1 fstrim nvme1n1
+pfs -C disk -H 1 fstrim -a nvme1n1
 ```
+
+Without `-a`, `fstrim` discards only freed blocks that are still waiting
+for background discard. Blocks freed while `diskdev_trim_enable=0` are
+normally no longer waiting, so they need `-a`.
 
 See [`fstrim`](tools.md#fstrim).
 
@@ -193,13 +197,17 @@ These commands read the disk directly and help with troubleshooting:
 pfs -C disk info nvme1n1              # allocation of blocks, directory entries and inodes
 pfs -C disk map /nvme1n1/shared.txt   # where the blocks of a file are on the disk
 pfs -C disk dumple nvme1n1            # metadata journal entries
-pfs -C disk dumpfs nvme1n1            # chunk headers and metadata
+pfs -C disk dumpfs nvme1n1            # chunk headers and object counts
+pfs -C disk dumpfs -m -t 3 nvme1n1    # metadata objects (here, inodes)
 ```
 
-Committed metadata changes reach the chunks only when the journal is
-trimmed, so `dumpfs` can show outdated metadata. Run `flushlog` first to
-write the journal out; it mounts the disk read-write, so run it with a free
-host ID:
+`info`, `map` and `dumpfs -m` replay the journal, so they show every
+committed change. Plain `dumpfs` reads the chunks directly. The chunk
+headers it prints are current, but the free and used counts at the end can
+be outdated, because committed changes reach the chunks only when the
+journal is trimmed. For current counts, use `info`, or run `flushlog` first
+to write the journal out. `flushlog` mounts the disk read-write, so run it
+with a free host ID while no other host has the disk mounted read-write:
 
 ```bash
 pfs -C disk -H 1 flushlog nvme1n1
